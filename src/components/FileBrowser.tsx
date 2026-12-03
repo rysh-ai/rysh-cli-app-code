@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../utils/auth';
+import { textOnly } from '../utils/serverBase';
 
 // FileBrowser — port of rysh-mobile's FileBrowserScreen + FileViewerScreen to
 // the web mobile view. Full-screen overlay over the pane screen: browse the
@@ -92,6 +93,11 @@ export function FileBrowser({ paneId, onClose }: Props) {
 
   const openFile = useCallback(
     async (filePath: string, contentClass: 'text' | 'image', mime: string) => {
+      // C5-IOS door (security-lead ledger 536 DB-2): a text-only page makes no data: URL from file bytes.
+      if (contentClass === 'image' && textOnly()) {
+        setView({ kind: 'image', filePath, src: '' });
+        return;
+      }
       setLoading(true);
       setError('');
       try {
@@ -101,7 +107,9 @@ export function FileBrowser({ paneId, onClose }: Props) {
           offset: '0',
           length: String(CHUNK),
         });
-        if (res.content_class === 'image' || contentClass === 'image') {
+        if ((res.content_class === 'image' || contentClass === 'image') && textOnly()) {
+          setView({ kind: 'image', filePath, src: '' });
+        } else if (res.content_class === 'image' || contentClass === 'image') {
           setView({
             kind: 'image',
             filePath,
@@ -262,7 +270,11 @@ export function FileBrowser({ paneId, onClose }: Props) {
         </div>
       ) : (
         <div className="flex-1 overflow-auto flex items-start justify-center p-2 bg-[#141414]">
-          <img src={view.src} alt={view.filePath} className="max-w-full h-auto" />
+          {view.src ? (
+            <img src={view.src} alt={view.filePath} className="max-w-full h-auto" />
+          ) : (
+            <p className="text-[13px] text-[#999]">Images are not shown on this page.</p>
+          )}
         </div>
       )}
 

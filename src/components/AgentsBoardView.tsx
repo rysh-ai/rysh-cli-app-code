@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { sendCommand } from '../utils/commands';
 import { writeClipboard } from '../utils/clipboard';
+import { textOnly } from '../utils/serverBase';
 import {
   buildCopy,
   copySummary,
@@ -207,6 +208,11 @@ export const AgentsBoardView = React.memo(function AgentsBoardView({ paneId, boa
   };
 
   const output = () => {
+    // C5-IOS door (DB-2): no blob URL from session data on a text-only page.
+    if (textOnly()) {
+      setFlash('[board] HTML export is off on this page');
+      return;
+    }
     const items = visibleItems(data);
     if (items.length === 0) {
       setFlash('[board] no messages');
@@ -301,7 +307,7 @@ export const AgentsBoardView = React.memo(function AgentsBoardView({ paneId, boa
           <span className="text-[#666]">·</span>
           <BoardAction label="copy newest" keyHint="y" onClick={() => copy(false)} />
           <BoardAction label="copy visible" keyHint="Y" onClick={() => copy(true)} />
-          <BoardAction label="HTML" keyHint="o" onClick={output} />
+          {!textOnly() && <BoardAction label="HTML" keyHint="o" onClick={output} />}
         </>
       }
     >

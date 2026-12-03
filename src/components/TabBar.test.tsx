@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { TabBar } from './TabBar';
+import { TabBar, tabAttentionCount } from './TabBar';
 import { Header } from './Header';
 import { useStore } from '../store';
 import type { TabSnapshot, WorkspaceSnapshot } from '../types';
@@ -186,5 +186,21 @@ describe('Header — where the tab bar lives', () => {
     expect(screen.queryByTestId('tab-bar')).not.toBeInTheDocument();
     // The toolbar comes with it, into the workspace row.
     expect(screen.getByLabelText('Toggle tab bar orientation')).toBeInTheDocument();
+  });
+});
+
+// Sprint 0.2.19 W5 / review R1: a pane that needs you (daemon pane meta
+// attention=needs_you) counts in its tab, on top of the older counter.
+describe('tabAttentionCount needs-you', () => {
+  it('counts a needs-you pane as one', () => {
+    const t = tab('t3', 'agents');
+    t.lanes[0].pane_groups[0].panes[0].meta = { attention: 'needs_you', 'attention.reason': 'question' };
+    expect(tabAttentionCount(t)).toBe(1);
+  });
+
+  it('adds needs-you to the older counter', () => {
+    const t = tab('t4', 'agents', 2);
+    t.lanes[0].pane_groups[0].panes[0].meta = { attention: 'needs_you' };
+    expect(tabAttentionCount(t)).toBe(3);
   });
 });

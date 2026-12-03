@@ -1,15 +1,31 @@
-import type { CompanyBooks } from '../types';
+import { useState } from 'react';
+import type { CompanyBooks, CompanySnapshot } from '../types';
+import { allowLink, grantActive } from './CompanyWriteControls';
+import { BooksEntryForm, BooksReceiptAttach, entryFields } from './CompanyBooksWrite';
 
 /**
  * CompanyBooksTab (S2.4, design 037) — the read-only Books view of company mode.
  * It paints snapshot.books, which the daemon's follower reads with the connect
  * key (rysh-cli internal/company fetchBooks) and passes through unchanged:
  * deadlines from Companies House, and while the bookkeeping assistant is on the
- * monthly totals and the newest ledger entries. Nothing here talks to the server
- * and nothing writes: changes are made on the web. The JSON is the server's, so
+ * monthly totals and the newest ledger entries. The JSON is the server's, so
  * every field is checked before use and a wrong type renders nothing.
+ *
+ * CC2-3 (0.2.21): with the snapshot, the key's grants decide the writes: ledger.write
+ * adds an entry and edits a manual one, receipt.write attaches a receipt
+ * (CompanyBooksWrite). Without a grant it says so and links to Connected devices.
+ * Delete, imported entries, VAT and receipt removal stay on the web.
  */
-export function CompanyBooksTab({ books }: { books: CompanyBooks | undefined | null }) {
+export function CompanyBooksTab({
+  books,
+  snap,
+  now,
+}: {
+  books: CompanyBooks | undefined | null;
+  snap?: CompanySnapshot;
+  now?: number;
+}) {
+  const [open, setOpen] = useState<{ what: 'add' | 'edit' | 'receipt'; id: string } | null>(null);
   if (!books || typeof books !== 'object') {
     return (
       <div className="px-3 py-2 text-[#8a8a8a]">
@@ -20,6 +36,20 @@ export function CompanyBooksTab({ books }: { books: CompanyBooks | undefined | n
   const deadlines = obj(books.deadlines);
   const months = arr(obj(books.summary)?.months).map(obj).filter((m): m is Record<string, unknown> => !!m);
   const entries = arr(obj(books.ledger)?.entries).map(obj).filter((e): e is Record<string, unknown> => !!e);
+  const t = now ?? Date.now();
+  const canEntry = !!snap && grantActive(snap, 'ledger.write', t);
+  const canReceipt = !!snap && grantActive(snap, 'receipt.write', t);
+  const link = snap ? allowLink(snap) : '';
+  const allowText = link ? (
+    <a href={link} target="_blank" rel="noreferrer" className="text-[#87afff] underline">
+      Allow on the web
+    </a>
+  ) : (
+    'The owner allows it under Connected devices, on the company Overview on the web.'
+  );
+  const toggle = (what: 'add' | 'edit' | 'receipt', id: string) =>
+    setOpen((o) => (o && o.what === what && o.id === id ? null : { what, id }));
+  const close = () => setOpen(null);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-3">
       <section>
@@ -62,22 +92,65 @@ export function CompanyBooksTab({ books }: { books: CompanyBooks | undefined | n
           </section>
           <section data-testid="books-ledger">
             <h3 className="text-[11px] uppercase tracking-wider text-[#666] mb-1">Newest entries</h3>
+            {snap && (
+              <div className="mb-1 space-y-1 font-sans">
+                {canEntry ? (
+                  <button
+                    type="button"
+                    onClick={() => toggle('add', '')}
+                    className="rounded border border-[#3a3a3a] px-2 py-0.5 text-[11px] hover:bg-[#2a2a2a]"
+                  >
+                    Add entry
+                  </button>
+                ) : (
+                  <div className="text-[#8a8a8a]">This device is not allowed to add or edit book entries. {allowText}</div>
+                )}
+                {!canReceipt && <div className="text-[#8a8a8a]">This device is not allowed to attach receipts. {allowText}</div>}
+                {canEntry && open?.what === 'add' && <BooksEntryForm allowText={allowText} now={t} />}
+              </div>
+            )}
             {entries.length === 0 ? (
               <div className="text-[#8a8a8a]">no entries yet</div>
             ) : (
               <ul className="font-mono">
-                {entries.map((e, i) => (
-                  <li key={`${str(e.id)}-${i}`} className="whitespace-pre truncate" title={str(e.note)}>
-                    {str(e.entry_date)}  {e.direction === 'in' ? 'in ' : 'out'}  {pence(e.amount_pence).padStart(12)}  {str(e.category)}
-                    {str(e.note) ? `  ${str(e.note)}` : ''}
-                  </li>
-                ))}
+                {entries.map((e, i) => {
+                  const id = str(e.id);
+                  const editable = canEntry && !!id && e.source === 'manual';
+                  return (
+                    <li key={`${id}-${i}`}>
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 whitespace-pre truncate" title={str(e.note)}>
+                          {str(e.entry_date)}  {e.direction === 'in' ? 'in ' : 'out'}  {pence(e.amount_pence).padStart(12)}  {str(e.category)}
+                          {str(e.note) ? `  ${str(e.note)}` : ''}
+                        </span>
+                        {editable && (
+                          <button type="button" aria-label={`Edit entry ${str(e.entry_date)}`} onClick={() => toggle('edit', id)} className="shrink-0 font-sans text-[11px] text-[#87afff] hover:underline">
+                            Edit
+                          </button>
+                        )}
+                        {canReceipt && id && (
+                          <button type="button" aria-label={`Attach receipt to entry ${str(e.entry_date)}`} onClick={() => toggle('receipt', id)} className="shrink-0 font-sans text-[11px] text-[#87afff] hover:underline">
+                            Attach receipt
+                          </button>
+                        )}
+                      </div>
+                      {editable && open?.what === 'edit' && open.id === id && (
+                        <BooksEntryForm key={id} entry={{ id, fields: entryFields(e) }} allowText={allowText} onDone={close} now={t} />
+                      )}
+                      {canReceipt && open?.what === 'receipt' && open.id === id && <BooksReceiptAttach key={id} entryId={id} allowText={allowText} onDone={close} />}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
         </>
       )}
-      <div className="text-[11px] text-[#8a8a8a]">Books here is read only: add or change entries on the web.</div>
+      <div className="text-[11px] text-[#8a8a8a]">
+        {canEntry || canReceipt
+          ? 'Delete entries, change imported ones, set VAT and remove receipts on the web.'
+          : 'Books here is read only: add or change entries on the web.'}
+      </div>
     </div>
   );
 }

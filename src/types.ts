@@ -1,5 +1,11 @@
 // TypeScript interfaces matching Go domain structs in internal/domain/messages.go
 
+export interface LLMModelEntry {
+  provider: string;
+  name: string;
+  disabled?: boolean;
+}
+
 export interface WorkspaceSnapshot {
   tabs: TabSnapshot[];
   active_tab_id: string;
@@ -9,12 +15,21 @@ export interface WorkspaceSnapshot {
   // these (or list a single entry).
   workspaces?: string[];
   active_workspace?: number;
+  // C5-REMOTE W3 (rysh-cli cli-core-c5-remote): the session's configured models, names only (no keys).
+  // Omitted by an older daemon.
+  llm_models?: LLMModelEntry[];
   // Tab-bar orientation (rysh-cli 408a9a8): true renders the tab bar as a
   // column down the left edge of the body instead of a strip in the header.
   // Per-workspace, set by `##tab orientation` / ctrl+t v / the header's ▤
   // button, and persisted with the layout. Omitted when horizontal, so an
   // older daemon (or a fresh workspace) reads as the horizontal default.
   tab_bar_vertical?: boolean;
+  // Workspace trust (rysh-cli WT-3; contract out/desktop-untrusted-notice-
+  // contract.md, agreed with cli-core 11-13): true while this workspace's
+  // config files are not trusted, with the reason ##ws trust status prints.
+  // Start-time state, cleared by ##ws trust. Omitted when trusted.
+  workspace_untrusted?: boolean;
+  workspace_trust_why?: string;
 }
 
 export interface TabSnapshot {
@@ -76,6 +91,11 @@ export interface PaneSnapshot {
   status: string;
   last_command: string;
   provider_name: string;
+  // C5-REMOTE W3: the pane's model: its registry name, or the API id when no registry entry matches.
+  model?: string;
+  // C5-REMOTE W3: `<provider>/<name>` of the llm_models entry this pane uses; absent when none matches
+  // (provider_name is the provider family, not the registry provider, so it is not used to match).
+  model_ref?: string;
   given_name?: string;
   merged_history?: string[];
   shell_history?: string[];
@@ -228,7 +248,7 @@ export interface PairingStatusInfo {
   detail?: string;
 }
 
-export type DashboardTab = 'channels' | 'pairings' | 'humanoids';
+export type DashboardTab = 'channels' | 'pairings' | 'humanoids' | 'tasks' | 'packages' | 'usage' | 'devices' | 'ports';
 
 // --- Email client (desktop Gmail-style view over an email humanoid) ---
 // Mirrors the Go msg.EmailSummary / msg.EmailDetail JSON shapes.
@@ -368,6 +388,7 @@ export interface WebEnv {
     webPane: boolean; // server-side embedded browser available (W12)
     restartDaemon: boolean; // always false in web mode
     nativeOpen: boolean; // always false in web mode
+    push?: boolean; // W5: "agent needs you" notifications (notify.needs_you.push: rysh)
   };
 }
 
@@ -383,6 +404,11 @@ export interface WebPaneFrame {
   // could not determine a size — do not divide by them unchecked.
   sourceWidth: number;
   sourceHeight: number;
+  // Design 120 S1: who drives the pane's browser — 'agent', or
+  // 'user:<holder>' while a viewer holds the control lock — and who watches
+  // (holder ids). Absent from a server without the lock: input stays open.
+  controller?: string;
+  watchers?: string[];
 }
 
 // ── Agents board (design 025 / 028) ──

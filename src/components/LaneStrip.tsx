@@ -2,6 +2,7 @@ import type { LaneSnapshot, TabSnapshot } from '../types';
 import { useStore } from '../store';
 import { sendCommand } from '../utils/commands';
 import { laneFrontPane, laneStripLabel } from '../utils/lanes';
+import { paneAttention } from '../utils/paneAttention';
 
 // A folded lane (rysh-cli design 053): a thin bordered column with the lane's
 // number and name running down it. Its width goes to the open lanes, which
@@ -11,7 +12,7 @@ import { laneFrontPane, laneStripLabel } from '../utils/lanes';
 export function LaneStrip({ tab, lane, activePaneId }: { tab: TabSnapshot; lane: LaneSnapshot; activePaneId: string }) {
   const panes = (lane.pane_groups || []).flatMap((g) => g.panes || []);
   const holdsFocus = panes.some((p) => p.id === activePaneId);
-  const attention = panes.some((p) => (p.attention_count || 0) > 0);
+  const attention = panes.some((p) => paneAttention(p).count > 0);
   const label = laneStripLabel(tab, lane);
   const border = holdsFocus ? 'border-[#00d7d7]' : attention ? 'border-[#ffff00]' : 'border-[#3a3a3a]';
 

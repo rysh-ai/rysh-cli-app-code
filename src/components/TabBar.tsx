@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useStore } from '../store';
 import { sendCommand } from '../utils/commands';
 import type { TabSnapshot } from '../types';
+import { paneAttention } from '../utils/paneAttention';
 
 /** Validate a grid spec: 1-3 positive dimensions (rysh-cli de2ed21 / 785140d):
  *  N (stack N in active lane), LxP (lanes x panes in active tab),
@@ -22,9 +23,7 @@ export function tabAttentionCount(tab: TabSnapshot): number {
   for (const lane of tab.lanes || []) {
     for (const g of lane.pane_groups || []) {
       for (const p of g.panes || []) {
-        if (p.attention_count && p.attention_count > 0) {
-          total += p.attention_count;
-        }
+        total += paneAttention(p).count;
       }
     }
   }

@@ -1,5 +1,7 @@
 import { useStore } from '../store';
 import { sendCommand } from './commands';
+import { removeFromInbox } from './approvalInbox';
+import type { PendingApproval } from '../types';
 
 // Answering a gated tool — the ONE path, shared by every surface.
 //
@@ -46,6 +48,34 @@ export function submitApproval(
     reason: reason || '',
     ...(decision === 'choice_selected' ? { choice_idx: choiceIdx ?? 0 } : {}),
   });
-  store.setPendingApproval(null);
-  store.setMode('normal');
+  showNext(removeFromInbox(store.approvalInbox, store.pendingApproval.pane_id, store.pendingApproval.request.request_id));
+}
+
+/**
+ * GV (sprint 0.2.21): store the inbox without the request just answered or
+ * resolved, and show the next one waiting — or close the dialog when none is.
+ */
+export function showNext(inbox: PendingApproval[]): void {
+  const store = useStore.getState();
+  store.setApprovalInbox(inbox);
+  const next = inbox[0] ?? null;
+  store.setPendingApproval(next);
+  if (next) store.setMode('approval');
+  else if (store.mode === 'approval' || store.mode === 'reject_reason') store.setMode('normal');
+}
+
+/**
+ * Show one inbox entry in the approval dialog (the inbox's Answer). Only an
+ * entry still in the inbox: one answered meanwhile is gone, and a dialog for it
+ * would send an answer the daemon refuses. The entry it replaces stays queued.
+ */
+export function openApproval(item: PendingApproval): void {
+  const store = useStore.getState();
+  const held = store.approvalInbox.find(
+    (p) => p.pane_id === item.pane_id && p.request.request_id === item.request.request_id,
+  );
+  if (!held) return;
+  store.setPendingApproval(held);
+  store.setApprovalError(null);
+  store.setMode('approval');
 }

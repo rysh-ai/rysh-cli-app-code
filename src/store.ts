@@ -332,6 +332,13 @@ interface AppStore {
   snapshot: WorkspaceSnapshot | null;
   connected: boolean;
   pendingApproval: PendingApproval | null;
+  // GV (sprint 0.2.21): every approval_request this client holds and has not
+  // seen answered, oldest first (utils/approvalInbox). pendingApproval is the
+  // one the dialog shows; it is always one of these while open.
+  approvalInbox: PendingApproval[];
+  // TL: whether this connection's daemon has the pane timeline (utils/timeline.ts probe). null = not known yet;
+  // the Timeline button shows only on true.
+  timelineSupported: boolean | null;
   // The server refused an approval answer (approval_error). Held separately
   // from pendingApproval because submitApproval clears the dialog optimistically
   // — by the time a refusal arrives there is nothing left on screen to attach
@@ -403,6 +410,10 @@ interface AppStore {
   // per pane, pushed by the server over /ws as webpane_frame / webpane_error.
   webPaneFrames: Record<string, WebPaneFrame>;
   webPaneErrors: Record<string, string>;
+  // The control lock THIS client holds per pane: the controller string from
+  // the server's webpane_control (yours) answer. Frames name the holder by an
+  // id the client cannot recognise as its own; this is how it can.
+  webPaneControl: Record<string, string>;
 
   // Agents board (design 025 / 028), keyed by the pane rendering it. Keyed by
   // PANE and not by board id because two panes can render the same board and
@@ -521,6 +532,8 @@ interface AppStore {
   clearSession: () => void;
   setMode: (m: AppMode) => void;
   setPendingApproval: (a: PendingApproval | null) => void;
+  setApprovalInbox: (list: PendingApproval[]) => void;
+  setTimelineSupported: (v: boolean | null) => void;
   setApprovalError: (e: string | null) => void;
   setClipboardResult: (c: ClipboardContent | null) => void;
   cycleInputMode: (paneId: string) => void;
@@ -601,6 +614,7 @@ interface AppStore {
   setWebPaneFrame: (frame: WebPaneFrame) => void;
   setBoardData: (data: BoardData) => void;
   setWebPaneError: (paneId: string, error: string) => void;
+  setWebPaneControl: (paneId: string, controller: string, yours: boolean) => void;
   setWebBinding: (paneId: string, profile: string, url: string) => void;
   clearWebBinding: (paneId: string) => void;
   setVoiceConfig: (c: { enabled: boolean; provider: string; hotkey: string; language: string } | null) => void;
@@ -623,6 +637,8 @@ export const useStore = create<AppStore>((set, get) => ({
   snapshot: null,
   connected: false,
   pendingApproval: null,
+  approvalInbox: [],
+  timelineSupported: null,
   approvalError: null,
   clipboardResult: null,
   ws: null,
@@ -650,6 +666,7 @@ export const useStore = create<AppStore>((set, get) => ({
   webEnv: null,
   webPaneFrames: {},
   webPaneErrors: {},
+  webPaneControl: {},
   boardData: {},
   agentList: [],
   humanoidList: [],
@@ -848,6 +865,7 @@ export const useStore = create<AppStore>((set, get) => ({
         panePendingCmd: prune(st.panePendingCmd),
         webPaneFrames: prune(st.webPaneFrames),
         webPaneErrors: prune(st.webPaneErrors),
+        webPaneControl: prune(st.webPaneControl),
         chatTurns: prune(st.chatTurns),
         browserTurns: prune(st.browserTurns),
       } : {}),
@@ -881,6 +899,8 @@ export const useStore = create<AppStore>((set, get) => ({
   },
   setMode: (m) => set({ mode: m }),
   setPendingApproval: (a) => set({ pendingApproval: a }),
+  setApprovalInbox: (list) => set({ approvalInbox: list }),
+  setTimelineSupported: (v) => set({ timelineSupported: v }),
   setApprovalError: (e) => set({ approvalError: e }),
   setClipboardResult: (c) => set({ clipboardResult: c }),
 
@@ -1321,6 +1341,14 @@ export const useStore = create<AppStore>((set, get) => ({
     set((state) => ({
       webPaneErrors: { ...state.webPaneErrors, [paneId]: error },
     })),
+
+  setWebPaneControl: (paneId, controller, yours) =>
+    set((state) => {
+      const rest = { ...state.webPaneControl };
+      if (yours) rest[paneId] = controller;
+      else delete rest[paneId];
+      return { webPaneControl: rest };
+    }),
 
   setWebBinding: (paneId, profile, url) =>
     set((state) => ({

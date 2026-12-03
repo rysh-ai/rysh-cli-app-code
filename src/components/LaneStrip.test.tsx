@@ -80,3 +80,21 @@ describe('resolveFocus with a folded lane', () => {
     expect(resolveFocus(s, 'a', 0, 1).focusedPaneID).toBe('a');
   });
 });
+
+// Sprint 0.2.19 W5 / review R1: a folded lane whose pane needs you (daemon
+// pane meta attention=needs_you) is marked, like the older attention counter.
+describe('LaneStrip needs-you', () => {
+  it('marks a folded lane whose pane needs you', () => {
+    const l = lane('l2', ['b'], { collapsed: true });
+    l.pane_groups[0].panes[0].meta = { attention: 'needs_you', 'attention.reason': 'approval' };
+    render(<LaneStrip tab={tab([lane('l1', ['a']), l])} lane={l} activePaneId="a" />);
+    expect(screen.getByTestId('lane-strip').className).toContain('border-[#ffff00]');
+  });
+
+  it('a pane that does not need you leaves the lane unmarked', () => {
+    const l = lane('l2', ['b'], { collapsed: true });
+    l.pane_groups[0].panes[0].meta = { attention: 'needs-you' };
+    render(<LaneStrip tab={tab([lane('l1', ['a']), l])} lane={l} activePaneId="a" />);
+    expect(screen.getByTestId('lane-strip').className).not.toContain('border-[#ffff00]');
+  });
+});

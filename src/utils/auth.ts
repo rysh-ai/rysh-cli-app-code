@@ -1,9 +1,13 @@
+import { getServerBase } from './serverBase';
 // Browser-mode login for the rysh web server.
 //
 // The server (rysh-cli internal/web) takes one credential: the username/
 // password login set by `##rysh web auth username=<u> password=<p>` (or
 // `##rysh web start --username <u> --password <p>`), which returns a JWT valid
-// for 30 days. We keep that JWT in localStorage and present it as
+// for up to 90 days (30 without use). Since design 119 S1 the JWT names a
+// DEVICE: a new browser is pending until the owner approves it on the host
+// with the code shown here, and its token opens only /api/auth/* until then.
+// We keep that JWT in localStorage and present it as
 // `X-Rysh-Token: …` on API calls and as the WebSocket subprotocol
 // `rysh-auth.<jwt>` on the /ws upgrade (a browser cannot set headers on a
 // WebSocket handshake). It never goes in a URL, and Authorization is left
@@ -32,6 +36,9 @@ function storageKey(): string {
  * from the page path by dropping the "mobile" segment.
  */
 export function apiBase(): string {
+  // FL-3: mounted by rysh.ai's /fleet page, the bundle talks to the sandbox relay, not the page path.
+  const server = getServerBase();
+  if (server) return server.http;
   let base = window.location.pathname.replace(/mobile\/?$/, '');
   if (!base.endsWith('/')) base += '/';
   return base;
@@ -74,11 +81,18 @@ export const TOKEN_SUBPROTOCOL = 'rysh-auth';
  * attached when we have one. Accepts absolute-looking paths ("/api/env") and
  * rewrites them onto apiBase().
  */
-export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const url = apiBase() + path.replace(/^\//, '');
-  const token = getToken();
   const headers = new Headers(init.headers || {});
-  if (token) headers.set(TOKEN_HEADER, token);
+  const server = getServerBase();
+  if (server) {
+    // FL-3: the relay checks the rysh.ai session; the in-sandbox login token is never sent there.
+    const extra = server.httpHeaders ? await server.httpHeaders() : {};
+    for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  } else {
+    const token = getToken();
+    if (token) headers.set(TOKEN_HEADER, token);
+  }
   return fetch(url, { ...init, headers });
 }
 
@@ -100,6 +114,10 @@ export interface AuthStatus {
   /** This browser is authorized (by JWT, or by the access-token cookie). */
   authenticated: boolean;
   username: string;
+  /** Signed in, but this device waits for the owner's approval (design 119). */
+  pending?: boolean;
+  /** This browser's device id (d-…), when it holds a device token. */
+  deviceId?: string;
 }
 
 /**
@@ -116,17 +134,30 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
       loginRequired: raw?.login_required === true,
       authenticated: raw?.authenticated === true,
       username: String(raw?.username || ''),
+      pending: raw?.pending === true,
+      deviceId: String(raw?.device_id || ''),
     };
   } catch {
     return { loginRequired: false, authenticated: true, username: '' };
   }
 }
 
+/** What a sign-in gives: the device, and for a pending one its one-time code. */
+export interface LoginResult {
+  username: string;
+  pending: boolean;
+  deviceId: string;
+  /** Show it on this screen; the owner types it on the host to approve. */
+  code: string;
+  codeExpiresAt: string;
+}
+
 /**
- * Exchange a username and password for an access token, storing it on success.
- * Throws an Error whose message is safe to show in the form.
+ * Exchange a username and password for a device token, storing it on success
+ * (a pending device keeps it too: it is what /api/auth/status recognises once
+ * approved). Throws an Error whose message is safe to show in the form.
  */
-export async function login(username: string, password: string): Promise<string> {
+export async function login(username: string, password: string): Promise<LoginResult> {
   const resp = await apiFetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -142,5 +173,11 @@ export async function login(username: string, password: string): Promise<string>
     throw new Error(body?.error || 'sign-in failed');
   }
   setToken(String(body.token));
-  return String(body.username || username);
+  return {
+    username: String(body.username || username),
+    pending: body.pending === true,
+    deviceId: String(body.device_id || ''),
+    code: String(body.code || ''),
+    codeExpiresAt: String(body.code_expires_at || ''),
+  };
 }

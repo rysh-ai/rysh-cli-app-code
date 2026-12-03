@@ -164,3 +164,20 @@ describe('ensureDefaultWorkspace — create, reuse, or refuse; never overwrite',
     expect(r.kind === 'unusable' && r.reason).toMatch(/EACCES|permission/i)
   })
 })
+
+// Sprint 0.2.20 (desktop review S1 / rysh-cli WT-8): rysh trusts a brand-new
+// workspace only while its rysh.config.yaml sets NOTHING (blank lines and '#'
+// comments) and there is no .rysh yet. The app writes this file itself, so a
+// real setting added here would make every new desktop workspace start
+// untrusted, with no notice in the app. Pin it.
+describe('DEFAULT_WORKSPACE_CONFIG stays comments-only (WT-8 fresh rule)', () => {
+  it('every line is blank or a # comment (after spaces), with no BOM', () => {
+    expect(DEFAULT_WORKSPACE_CONFIG.includes('﻿')).toBe(false)
+    for (const line of DEFAULT_WORKSPACE_CONFIG.split('\n')) {
+      const t = line.replace(/^ +/, '')
+      expect(t === '' || t.startsWith('#'), `not a comment: ${JSON.stringify(line)}`).toBe(true)
+    }
+  })
+
+  // That the app writes exactly this text is pinned above ('missing -> creates the folder ...').
+})

@@ -46,6 +46,7 @@ export function useWebBridge() {
             webPane: !!caps.web_pane,
             restartDaemon: !!caps.restart_daemon,
             nativeOpen: !!caps.native_open,
+            push: !!caps.push,
           },
         };
         const store = useStore.getState();

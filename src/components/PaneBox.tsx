@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { sendCommand } from '../utils/commands';
 import { PaneOutput } from './PaneOutput';
@@ -20,6 +20,17 @@ import { usePaneResize } from '../hooks/usePaneResize';
 import { useVisiblePane } from '../utils/visiblePanes';
 import { paneShowsLiveApp } from '../utils/paneView';
 import { isWebSyncOff, resumeWebSync } from '../utils/paneSync';
+import { paneAttention } from '../utils/paneAttention';
+import { ReplyBox } from './ReplyBox';
+import { PaneMeterChips } from './PaneMeterChips';
+import { AgentControls } from './AgentControls';
+import { ShareHeader } from './ShareHeader';
+import { DiffPanel } from './DiffPanel';
+import { TimelinePanel } from './TimelinePanel';
+import { RevertPanel } from './RevertPanel';
+import { ArtifactPanel } from './ArtifactPanel';
+import { onArtifactOpen } from '../utils/artifactApi';
+import { useIsMobileUI } from '../mobileUIContext';
 import type { PaneSnapshot, InputMode, ConversationMessage } from '../types';
 import { FIXED_INPUT_MODES } from '../types';
 import { measureCellOf } from '../utils/cellMetrics';
@@ -197,6 +208,9 @@ function paneBorderTitle(pane: PaneSnapshot, inputMode: InputMode): string {
 function attentionIcon(category?: string): string {
   switch (category) {
     case 'approval': return '\u26a0'; // warning sign
+    case 'question': return '?';
+    case 'prompt': return '\u203a'; // single right angle quote
+    case 'usage-limit': return '\u23f8'; // pause
     case 'slack': return '\ud83d\udcac'; // speech balloon
     case 'email': return '\ud83d\udce7'; // email
     case 'chatbot': return '\ud83e\udd16'; // robot
@@ -209,7 +223,12 @@ function attentionIcon(category?: string): string {
 /** Return attention border color class based on category. */
 function attentionBorderColor(category?: string): string {
   switch (category) {
-    case 'approval': return 'border-[#ff5f00]'; // orange (high priority)
+    case 'approval':
+    case 'question':
+    case 'prompt':
+    case 'needs-you':
+      return 'border-[#ff5f00]'; // orange (high priority): an agent waits on the user
+    case 'usage-limit':
     case 'slack':
     case 'email':
     case 'chatbot':
@@ -643,7 +662,39 @@ export const PaneBox = React.memo(function PaneBox({
   );
 
   const title = paneBorderTitle(pane, inputMode);
-  const hasAttention = !!pane.attention_count && pane.attention_count > 0;
+  // Needs-you comes from the daemon's live pane meta; the older counter is
+  // kept (sprint 0.2.19 W5, review R1).
+  const att = paneAttention(pane);
+  const hasAttention = att.count > 0;
+  const [replyOpen, setReplyOpen] = useState(false);
+  // G3a: a pane with a worktree to review (the daemon's directory order).
+  const reviewable = !!(pane.meta?.['review.dir'] || pane.meta?.['agent.cwd'] || pane.meta?.['fleet.worktree']);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  // TL: the pane's timeline, offered only when this connection's daemon answered the probe (utils/timeline.ts).
+  // Review and Timeline share the strip: opening one closes the other.
+  const timelineSupported = useStore((s) => s.timelineSupported === true);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  // SC-E4: revert to a checkpoint (one per agent turn). Review, Timeline and Revert share the strip: opening one
+  // closes the others.
+  const revertable = reviewable;
+  const [revertOpen, setRevertOpen] = useState(false);
+  // E7-ART: the pane's HTML artifacts, rendered sandboxed (ArtifactPanel). Opened from the title bar or by an
+  // `artifact_open` push for this pane (validated in utils/artifactApi). Shares the strip with the others.
+  const [artifactOpen, setArtifactOpen] = useState(false);
+  const [artifactReq, setArtifactReq] = useState<{ name: string | null; seq: number }>({ name: null, seq: 0 });
+  useEffect(
+    () =>
+      onArtifactOpen((id, name) => {
+        if (id !== pane.id) return;
+        setReviewOpen(false);
+        setTimelineOpen(false);
+        setRevertOpen(false);
+        setArtifactReq((r) => ({ name, seq: r.seq + 1 }));
+        setArtifactOpen(true);
+      }),
+    [pane.id]
+  );
+  const isMobileUI = useIsMobileUI();
   // Web sync off (`##pane sync off`, utils/paneSync.ts): the daemon has stopped
   // streaming this pane's repaints, so what is drawn below is the last screen
   // this window received. Marked in the title bar and the meta line, and the
@@ -671,7 +722,7 @@ export const PaneBox = React.memo(function PaneBox({
         )}
         {hasAttention && (
           <span className="ml-1 text-[#ffff00] text-[10px] shrink-0">
-            {attentionIcon(pane.attention_category)} {pane.attention_count}
+            {attentionIcon(att.category)} {att.count}
           </span>
         )}
       </div>
@@ -681,7 +732,7 @@ export const PaneBox = React.memo(function PaneBox({
   // ── Determine border color (attention overrides active state) ──
   let borderClass: string;
   if (hasAttention && !isActive) {
-    borderClass = attentionBorderColor(pane.attention_category);
+    borderClass = attentionBorderColor(att.category);
   } else if (isActive) {
     borderClass = activeAccentBorder;
   } else {
@@ -731,11 +782,101 @@ export const PaneBox = React.memo(function PaneBox({
               {laneName}
             </span>
           )}
+          <PaneMeterChips meta={pane.meta} />
+          {/* DESK-CATCHUP G1-G4: start an agent, its mode/effort, actions and budget (same ## lines as the TUI). */}
+          {!isAgentsBoard && !isMeeting && !isCompany && pane.pane_type !== 'approval' && inputMode !== 'web' && (
+            <AgentControls pane={pane} />
+          )}
           {hasAttention && (
             <span className="bg-[#5f5f00] text-[#ffff87] px-1 rounded text-[10px] whitespace-nowrap animate-pulse">
-              {attentionIcon(pane.attention_category)} {pane.attention_count}
+              {attentionIcon(att.category)} {att.count}
             </span>
           )}
+          {att.needsYou && (
+            <>
+              <span className="bg-[#5f2f00] text-[#ffaf5f] px-1 rounded text-[10px] whitespace-nowrap">
+                needs you{att.category && att.category !== 'needs-you' ? ` · ${att.category}` : ''}
+              </span>
+              <button
+                type="button"
+                title="Reply to this pane without focusing it"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setReplyOpen((o) => !o);
+                }}
+                className="bg-[#2d4f7c] text-white hover:bg-[#3d6fac] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+              >
+                Reply
+              </button>
+            </>
+          )}
+          {reviewable && (
+            <button
+              type="button"
+              title="Review this pane's changes"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setArtifactOpen(false);
+                setTimelineOpen(false);
+                setRevertOpen(false);
+                setReviewOpen((o) => !o);
+              }}
+              className="bg-[#3a3a3a] text-[#d0d0d0] hover:bg-[#4a4a4a] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+            >
+              Review
+            </button>
+          )}
+          {timelineSupported && (
+            <button
+              type="button"
+              title="This pane's timeline: turns, tool calls, approvals, subagents"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setArtifactOpen(false);
+                setReviewOpen(false);
+                setRevertOpen(false);
+                setTimelineOpen((o) => !o);
+              }}
+              className="bg-[#3a3a3a] text-[#d0d0d0] hover:bg-[#4a4a4a] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+            >
+              Timeline
+            </button>
+          )}
+          {revertable && (
+            <button
+              type="button"
+              title="Revert this pane's files to an earlier agent turn"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setArtifactOpen(false);
+                setReviewOpen(false);
+                setTimelineOpen(false);
+                setRevertOpen((o) => !o);
+              }}
+              className="bg-[#3a3a3a] text-[#d0d0d0] hover:bg-[#4a4a4a] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+            >
+              Revert
+            </button>
+          )}
+          <button
+            type="button"
+            title="This pane's HTML artifacts"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setReviewOpen(false);
+              setTimelineOpen(false);
+              setRevertOpen(false);
+              setArtifactOpen((o) => !o);
+            }}
+            className="bg-[#3a3a3a] text-[#d0d0d0] hover:bg-[#4a4a4a] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+          >
+            Artifacts
+          </button>
           {pane.pane_type === 'approval' && (
             <span className="bg-[#5f5f00] text-[#ffff87] px-1 rounded text-[10px] whitespace-nowrap">
               APPROVAL
@@ -790,6 +931,7 @@ export const PaneBox = React.memo(function PaneBox({
               SHARED
             </span>
           )}
+          {(pane.sharing || pane.controlling_share_id || pane.remote_interactive) && <ShareHeader paneId={pane.id} controllingShareId={pane.controlling_share_id} />}
           {pane.listening_to_id && (
             <span className="bg-[#005f5f] text-[#87ffff] px-1 rounded text-[10px] whitespace-nowrap">
               LISTENING
@@ -845,6 +987,62 @@ export const PaneBox = React.memo(function PaneBox({
           )}
         </span>
       </div>
+
+      {replyOpen && att.needsYou && (
+        <div onMouseDown={(e) => e.stopPropagation()}>
+          <ReplyBox paneId={pane.id} paneName={title} autoFocus onSent={() => setReplyOpen(false)} onClose={() => setReplyOpen(false)} />
+        </div>
+      )}
+
+      {reviewOpen && reviewable && (
+        // On the phone the review is a full-screen sheet over the pane (G3b web half); the desktop strip as before.
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          role={isMobileUI ? 'dialog' : undefined}
+          aria-label={isMobileUI ? 'Review' : undefined}
+          aria-modal={isMobileUI ? true : undefined}
+          className={isMobileUI ? 'fixed inset-0 z-[220] flex flex-col bg-[#1a1a1a] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'h-[45%] min-h-[160px] shrink-0 border-b border-[#333]'}
+        >
+          <DiffPanel paneId={pane.id} onClose={() => setReviewOpen(false)} />
+        </div>
+      )}
+
+      {timelineOpen && timelineSupported && (
+        // Same place as the review: a strip on the desktop, a full-screen sheet on the phone.
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          role={isMobileUI ? 'dialog' : undefined}
+          aria-label={isMobileUI ? 'Timeline' : undefined}
+          aria-modal={isMobileUI ? true : undefined}
+          className={isMobileUI ? 'fixed inset-0 z-[220] flex flex-col bg-[#1a1a1a] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'h-[45%] min-h-[160px] shrink-0 border-b border-[#333]'}
+        >
+          <TimelinePanel paneId={pane.id} onClose={() => setTimelineOpen(false)} />
+        </div>
+      )}
+
+      {revertOpen && revertable && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          role={isMobileUI ? 'dialog' : undefined}
+          aria-label={isMobileUI ? 'Revert' : undefined}
+          aria-modal={isMobileUI ? true : undefined}
+          className={isMobileUI ? 'fixed inset-0 z-[220] flex flex-col bg-[#1a1a1a] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'h-[45%] min-h-[160px] shrink-0 border-b border-[#333]'}
+        >
+          <RevertPanel paneId={pane.id} onClose={() => setRevertOpen(false)} />
+        </div>
+      )}
+
+      {artifactOpen && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          role={isMobileUI ? 'dialog' : undefined}
+          aria-label={isMobileUI ? 'Artifacts' : undefined}
+          aria-modal={isMobileUI ? true : undefined}
+          className={isMobileUI ? 'fixed inset-0 z-[220] flex flex-col bg-[#1a1a1a] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'h-[45%] min-h-[160px] shrink-0 border-b border-[#333]'}
+        >
+          <ArtifactPanel paneId={pane.id} name={artifactReq.name} requestSeq={artifactReq.seq} onClose={() => setArtifactOpen(false)} />
+        </div>
+      )}
 
       {/* Meta line */}
       <div className="px-2.5 py-0.5 text-[#808080] text-[11px] whitespace-nowrap overflow-hidden text-ellipsis select-none shrink-0 cursor-default">

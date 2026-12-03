@@ -1,11 +1,22 @@
 import { useEffect, useRef } from 'react';
 import { useStore, markWebActivated, markWebDeactivated, capTail, MAX_CHAT_TURNS } from '../store';
 import { sendCommand } from '../utils/commands';
+import { dispatchTaskChanged } from '../taskboard/events';
+import { resolveTaskReply } from '../taskboard/client';
+import { probeTaskBoard, resetTaskBoard } from '../taskboard/available';
 import { resolveCompletionResult } from '../utils/completion';
 import { resolveMeetingToken } from '../meeting/daemonToken';
 import { resolveMeetingReply } from '../meeting/controls';
 import { wsProtocols } from '../utils/auth';
 import { resendVisiblePanes } from '../utils/visiblePanes';
+import { handleDiffMessage } from '../utils/diffApi';
+import { handleArtifactMessage } from '../utils/artifactApi';
+import { handleShareMessage, resetSharePresence } from '../utils/sharePresence';
+import { handleArtifactCommentsMessage } from '../utils/artifactComments';
+import { firstPaneId, maybeProbeTimeline } from '../utils/timeline';
+import { addToInbox, removeFromInbox } from '../utils/approvalInbox';
+import { showNext } from '../utils/approvals';
+import { getServerBase } from '../utils/serverBase';
 
 /**
  * Manages the WebSocket lifecycle: connect, receive snapshots/approvals,
@@ -70,8 +81,19 @@ export function useWebSocket() {
     };
     document.addEventListener('visibilitychange', onVisibility);
 
+    // FL-3: the ticket for the next connect to a sandbox relay (one per connect; null = ask for one).
+    let relayProtocols: string[] | null = null;
+
     function connect() {
       const sidecarPort = useStore.getState().sidecarPort;
+      const server = window.electronAPI ? null : getServerBase();
+      if (server && relayProtocols === null) {
+        server.protocols().then(
+          (p) => { if (unmounted) return; relayProtocols = p; connect(); },
+          () => { if (!unmounted) reconnectTimerRef.current = setTimeout(connect, 2000); },
+        );
+        return;
+      }
 
       // In Electron, no sidecar port means there's no active session (e.g. after
       // Detach Session). Don't open a doomed browser-mode socket — retry quietly
@@ -89,6 +111,11 @@ export function useWebSocket() {
         // mode — loopback-only, no login — and that is the only kind it talks
         // to over this socket.
         wsUrl = `ws://127.0.0.1:${sidecarPort}/ws?stream=1`;
+      } else if (server && relayProtocols) {
+        // FL-3: a sandbox's rysh session through the rysh.ai relay, with this connect's one-time ticket.
+        wsUrl = server.wsUrl;
+        protocols = relayProtocols;
+        relayProtocols = null;
       } else {
         // Browser mode: use page origin (content-plane stream).
         //
@@ -112,6 +139,10 @@ export function useWebSocket() {
         // reported a size has to report it again, or this window silently
         // stops constraining the panes it is showing.
         useStore.getState().bumpWsEpoch();
+        // TB: show the Tasks tab only once this daemon answers task_command (hidden until the cli half lands).
+        void probeTaskBoard();
+        // TL: a new connection may be a different daemon; probe its timeline again on the first snapshot.
+        useStore.getState().setTimelineSupported(null);
         // Likewise the visible-pane filter: until this window names its panes
         // again the daemon streams every pane's VT screen to it.
         resendVisiblePanes();
@@ -120,10 +151,16 @@ export function useWebSocket() {
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
+          // Diff review replies (asker-only, by request_id) and events
+          // (G3a, ws-protocol.md §2.12) belong to utils/diffApi.
+          if (handleShareMessage(msg)) return;
+          if (handleArtifactCommentsMessage(msg)) return;
+          if (handleDiffMessage(msg)) return;
           const store = useStore.getState();
           switch (msg.type) {
             case 'snapshot':
               store.setSnapshot(msg.data, msg.layout_only);
+              maybeProbeTimeline(firstPaneId(useStore.getState().snapshot));
               break;
             // Seed batches: the server used to send one full snapshot, which on a
             // large workspace could not be written inside the socket's write
@@ -186,6 +223,14 @@ export function useWebSocket() {
               // (meeting_command), routed by the meeting id and verb it echoes.
               resolveMeetingReply(msg.data);
               break;
+            case 'task_changed':
+              // TB task board (rysh-cli docs/ws-protocol.md §2.12): any change by anyone, with the task's rev.
+              dispatchTaskChanged(msg.data);
+              break;
+            case 'task_reply':
+              // TB: the daemon's answer to this client's task_command, matched by request_id.
+              resolveTaskReply(msg.data);
+              break;
             case 'board_result': {
               // The agents board (design 025/028): the answer to a board_get
               // this client sent, for one shell-less board pane. Stored as it
@@ -220,7 +265,17 @@ export function useWebSocket() {
                   screenshot: msg.data.screenshot || '',
                   sourceWidth: msg.data.source_width || 0,
                   sourceHeight: msg.data.source_height || 0,
+                  // Design 120 S1 control lock + watchers; absent from an older server.
+                  controller: typeof msg.data.controller === 'string' ? msg.data.controller : undefined,
+                  watchers: Array.isArray(msg.data.watchers) ? msg.data.watchers : undefined,
                 });
+              }
+              break;
+            case 'webpane_control':
+              // Design 120 S1: the answer to this client's own take_control /
+              // release — the only way it learns it holds a pane's lock.
+              if (msg.data?.pane_id) {
+                store.setWebPaneControl(msg.data.pane_id, msg.data.controller || '', msg.data.yours === true);
               }
               break;
             case 'webpane_error':
@@ -230,11 +285,19 @@ export function useWebSocket() {
                 store.setWebPaneError(msg.data.pane_id, msg.data.error || 'web pane error');
               }
               break;
-            case 'approval_request':
-              store.setPendingApproval(msg.data);
-              store.setApprovalError(null);
-              store.setMode('approval');
+            case 'approval_request': {
+              // GV: queue it; a second request never replaces the dialog the
+              // user is reading (it used to, and the first tool then sat
+              // blocked to its timeout with nothing on screen).
+              const inbox = addToInbox(store.approvalInbox, msg.data);
+              store.setApprovalInbox(inbox);
+              if (!store.pendingApproval && inbox.length) {
+                store.setPendingApproval(inbox[inbox.length - 1]);
+                store.setApprovalError(null);
+                store.setMode('approval');
+              }
               break;
+            }
             case 'clipboard_content':
               // Reply to this client's clipboard_copy (§2.8) — targeted, not a
               // broadcast. The asking component correlates on request_id and
@@ -255,6 +318,23 @@ export function useWebSocket() {
               // "answered" while the tool stays blocked to its timeout.
               store.setApprovalError(msg.data?.error || 'the approval was not delivered');
               break;
+            case 'approval_resolved': {
+              // Answered anywhere — another client, the TUI, or withdrawn by an
+              // interrupt (ws-protocol.md §2). Close this client's dialog only
+              // when it is for that request; a later answer would be refused.
+              const open = store.pendingApproval;
+              const inbox = removeFromInbox(store.approvalInbox, msg.data?.pane_id, msg.data?.request_id);
+              if (
+                open &&
+                open.pane_id === msg.data?.pane_id &&
+                open.request.request_id === msg.data?.request_id
+              ) {
+                showNext(inbox);
+              } else {
+                store.setApprovalInbox(inbox);
+              }
+              break;
+            }
             case 'agent_list':
               store.setAgentList(msg.data || []);
               break;
@@ -362,6 +442,11 @@ export function useWebSocket() {
                 store.setInputMode(msg.data.pane_id, 'web');
               }
               break;
+            case 'artifact_open':
+              // E7-ART: `##artifact open <name>` — open that pane's artifact viewer. The name is validated
+              // in handleArtifactMessage; an invalid one is dropped.
+              handleArtifactMessage(msg);
+              break;
             case 'web_deactivate':
               // `##mode delete web` disabled web on a pane — drop its display back
               // to shell immediately (deterministic; mirrors web_activate so web
@@ -429,6 +514,8 @@ export function useWebSocket() {
         if (unmounted) return;
         useStore.getState().setConnected(false);
         useStore.getState().setWs(null);
+        resetTaskBoard();
+        resetSharePresence();
         reconnectTimerRef.current = setTimeout(connect, 2000);
       };
 

@@ -100,6 +100,7 @@ afterEach(() => {
       webEnv: null,
       webPaneFrames: {},
       webPaneErrors: {},
+      webPaneControl: {},
       webBindings: {},
     });
   });
@@ -263,5 +264,81 @@ describe('ServerWebPaneView — keyboard input', () => {
     } finally {
       document.removeEventListener('keydown', onGlobalKey);
     }
+  });
+});
+
+// Design 120 S1, B-7: the pane's browser is shared with the agent, so the
+// header says who drives it and how many watch, and viewer input needs the
+// control lock, taken with a button (the server refuses input without it).
+describe('ServerWebPaneView — control lock header', () => {
+  function lockFrame(controller: string, watchers: string[]) {
+    act(() => {
+      useStore.setState((s) => ({
+        webPaneFrames: { [PANE]: { ...s.webPaneFrames[PANE], controller, watchers } },
+      }));
+    });
+  }
+  function commands(send: ReturnType<typeof vi.fn>, action: string) {
+    return send.mock.calls
+      .map((c) => JSON.parse(c[0] as string))
+      .filter((m) => m.type === 'command' && m.data.action === action)
+      .map((m) => m.data.params);
+  }
+
+  it('shows the agent driving and the watcher count; input waits for Take control', () => {
+    const send = connect();
+    lockFrame('agent', ['web:1', 'web:2']);
+    const img = renderPane();
+    expect(screen.getByText(/agent is driving/i)).toBeTruthy();
+    expect(screen.getByText(/2 watching/i)).toBeTruthy();
+    fireEvent.click(img, { clientX: 420, clientY: 275, button: 0 });
+    fireEvent.keyDown(img, { key: 'a' });
+    expect(inputs(send)).toEqual([]);
+    expect((screen.getByTitle('Back') as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /take control/i }));
+    expect(commands(send, 'webpane_take_control')).toEqual([{ pane_id: PANE }]);
+  });
+
+  it('forwards input while this client holds the lock, and releases it', () => {
+    const send = connect();
+    lockFrame('user:web:1', ['web:1']);
+    act(() => useStore.setState({ webPaneControl: { [PANE]: 'user:web:1' } }));
+    const img = renderPane();
+    expect(screen.getByText(/you have control/i)).toBeTruthy();
+    fireEvent.click(img, { clientX: 420, clientY: 275, button: 0 });
+    expect(inputs(send)).toHaveLength(1);
+    expect((screen.getByTitle('Back') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /release/i }));
+    expect(commands(send, 'webpane_release')).toEqual([{ pane_id: PANE }]);
+  });
+
+  it('another viewer’s lock blocks input and the take button', () => {
+    const send = connect();
+    lockFrame('user:web:2', ['web:1', 'web:2']);
+    act(() => useStore.setState({ webPaneControl: { [PANE]: 'user:web:1' } })); // stale: not the holder now
+    const img = renderPane();
+    expect(screen.getByText(/another viewer has control/i)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /take control/i }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(img, { clientX: 420, clientY: 275, button: 0 });
+    expect(inputs(send)).toEqual([]);
+  });
+
+  it('a server without the lock (no controller on frames) keeps input as before', () => {
+    const send = connect();
+    const img = renderPane();
+    expect(screen.queryByRole('button', { name: /take control/i })).toBeNull();
+    fireEvent.click(img, { clientX: 420, clientY: 275, button: 0 });
+    expect(inputs(send)).toHaveLength(1);
+  });
+
+  it('an error over a live frame is a banner, not a blank pane', () => {
+    connect();
+    lockFrame('user:web:2', ['web:1', 'web:2']);
+    act(() => useStore.setState({ webPaneErrors: { [PANE]: 'browser pane control is already taken by another viewer (web:2)' } }));
+    render(<WebPaneView paneId={PANE} />);
+    expect(screen.getByText(/already taken/)).toBeTruthy();
+    expect(screen.getByRole('img')).toBeTruthy();
   });
 });

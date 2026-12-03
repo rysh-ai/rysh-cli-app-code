@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useMemo, useCallback } from 'react';
 import { useStore } from '../store';
 import { buildOutputHtml } from '../utils/ansi';
+import { OutputText } from '../utils/ansiText';
+import { textOnly } from '../utils/serverBase';
 
 interface Props {
   paneId: string;
@@ -20,7 +22,32 @@ function selectionInside(el: HTMLElement): boolean {
   return false;
 }
 
-export const PaneOutput = React.memo(function PaneOutput({ paneId, output }: Props) {
+// C5-IOS door (security-lead ledger 536 DB-2): a text-only page renders the output as React text nodes, never innerHTML.
+export const PaneOutput = React.memo(function PaneOutput(props: Props) {
+  return textOnly() ? <PaneOutputText {...props} /> : <PaneOutputHtml {...props} />;
+});
+
+function PaneOutputText({ paneId, output }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const scrollLocked = useStore((s) => s.paneScrollLocked[paneId]);
+  const setPaneScrollLocked = useStore((s) => s.setPaneScrollLocked);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && !scrollLocked) el.scrollTop = el.scrollHeight;
+  }, [output, scrollLocked]);
+  const handleScroll = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setPaneScrollLocked(paneId, el.scrollHeight - el.scrollTop - el.clientHeight >= 10);
+  }, [paneId, setPaneScrollLocked]);
+  return (
+    <div ref={ref} id={'output-' + paneId} className="pane-output" onScroll={handleScroll}>
+      <OutputText output={output} />
+    </div>
+  );
+}
+
+const PaneOutputHtml = React.memo(function PaneOutputHtml({ paneId, output }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const scrollLocked = useStore((s) => s.paneScrollLocked[paneId]);
   const setPaneScrollLocked = useStore((s) => s.setPaneScrollLocked);

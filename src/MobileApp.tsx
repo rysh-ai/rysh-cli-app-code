@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
+import { NotifyToggle, PaneReplyFromUrl } from './push/PushControls';
+import { useWebBridge } from './hooks/useWebBridge';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useVisualViewport } from './hooks/useVisualViewport';
 import { ModeTabBar } from './components/ModeTabBar';
 import { FileBrowser } from './components/FileBrowser';
 import { ApprovalOverlay } from './components/ApprovalOverlay';
+import { ApprovalsInbox } from './components/ApprovalsInbox';
 import { PaneCopyButton } from './components/PaneCopyButton';
 import { useStore } from './store';
 import { sendCommand } from './utils/commands';
@@ -16,6 +19,17 @@ import {
   findPaneInTab,
 } from './components/Body';
 import type { TabSnapshot, PaneSnapshot, InputMode } from './types';
+import { UntrustedBanner } from './components/UntrustedBanner';
+import { TaskBoard } from './taskboard/TaskBoard';
+import { MergeSection } from './components/MergeSection';
+import { PaneModelPicker } from './components/PaneModelPicker';
+import { ArchivedPanes } from './components/ArchivedPanes';
+import { archivePane } from './utils/archiveApi';
+import type { WorkspaceAction } from './taskboard/workspace';
+
+// C5-REMOTE W4 (cli-core + security-lead ledger 484, 11-22): from the phone, a task workspace can be made (new) and
+// archived; start, restore and PR merge stay on the desktop app. The daemon enforces it; the phone shows only these.
+const PHONE_WORKSPACE_ACTIONS: readonly WorkspaceAction[] = ['archive'];
 
 // MobileApp — the small-screen UI served at /mobile/.
 //
@@ -30,7 +44,7 @@ import type { TabSnapshot, PaneSnapshot, InputMode } from './types';
 // Body.tsx uses. Selecting a tab/pane also focuses it on the daemon so input,
 // snapshots and raw-mode key routing all line up.
 
-type View = 'tabs' | 'panes' | 'pane';
+type View = 'tabs' | 'panes' | 'pane' | 'tasks';
 
 function paneLabel(p: PaneSnapshot): string {
   return p.given_name || p.title || p.id.slice(0, 8);
@@ -53,6 +67,13 @@ function modeLabel(m: InputMode): string {
     default:
       return m || 'Shell';
   }
+}
+
+// C5-REMOTE W2: a built-in AI run is stopped by Ctrl+C on the desktop (PaneInput agenticInFlight), and a phone
+// keyboard has no Ctrl. Same test as PaneInput: the daemon stamps "[agentic] <phase>"; done/error means finished.
+function agenticRunning(p: PaneSnapshot): boolean {
+  const status = p.status || '';
+  return status.includes('[agentic]') && !status.includes('done') && !status.includes('error');
 }
 
 function countPanes(tab: TabSnapshot): number {
@@ -135,9 +156,26 @@ function Row({
 }
 
 export default function MobileApp() {
+  // Soft-keyboard avoidance (rysh-mobile's KeyboardAvoidingView, web analog):
+  // size the screen to the VISUAL viewport, not 100vh. When the keyboard
+  // opens, visualViewport.height shrinks → the pane view shrinks above the
+  // keyboard → usePaneResize re-fits the PTY, so an interactive app (claude)
+  // redraws with its input line visible instead of hidden under the keyboard.
+  const { height: vvHeight } = useVisualViewport();
+  const screenStyle = { height: vvHeight > 0 ? `${vvHeight}px` : '100vh' };
   return (
     <>
-      <MobileScreens />
+      {/* An untrusted workspace (rysh-cli WT-3) says so on every screen: the
+          phone runs only the daemon, like the desktop (sprint 0.2.20). It is a
+          block in the page above the screen, not a fixed layer: on a phone its
+          text wraps to several lines, and as a layer it covered the first tab
+          row so tab 1 could not be tapped (CW-E10, 11-28). */}
+      <div className="flex flex-col w-screen overflow-hidden" style={screenStyle}>
+        <UntrustedBanner />
+        <div className="flex-1 min-h-0">
+          <MobileScreens />
+        </div>
+      </div>
       {/* A gated tool blocks the agent until someone answers it, and the phone
           is often the surface that is actually to hand. The overlay sits
           OUTSIDE the drill-down so an approval is answerable from the tab list
@@ -145,11 +183,17 @@ export default function MobileApp() {
           it, which is a request nobody answers. Same component the desktop
           mounts (App.tsx), so both surfaces answer through one path. */}
       <ApprovalOverlay />
+      <ApprovalsInbox />
+      {/* W5: "agent needs you" notifications in this browser, and the reply a click opens. */}
+      <NotifyToggle />
+      <PaneReplyFromUrl />
     </>
   );
 }
 
 function MobileScreens() {
+  // W9 /api/env in browser mode (capabilities, incl. W5 push); a no-op in Electron.
+  useWebBridge();
   useWebSocket();
 
   const snapshot = useStore((s) => s.snapshot);
@@ -166,17 +210,15 @@ function MobileScreens() {
   const [selectedPaneId, setSelectedPaneId] = useState('');
   // File browser overlay (pane screen 📁 button), keyed off the open pane.
   const [showFiles, setShowFiles] = useState(false);
+  const [showMerge, setShowMerge] = useState(false);
+  const [archiveProblem, setArchiveProblem] = useState('');
   const setInputMode = useStore((s) => s.setInputMode);
 
-  // Soft-keyboard avoidance (rysh-mobile's KeyboardAvoidingView, web analog):
-  // size the pane screen to the VISUAL viewport, not 100vh. When the keyboard
-  // opens, visualViewport.height shrinks → the pane view shrinks above the
-  // keyboard → usePaneResize re-fits the PTY, so an interactive app (claude)
-  // redraws with its input line visible instead of hidden under the keyboard.
-  const { height: vvHeight } = useVisualViewport();
-  const paneScreenStyle = { height: vvHeight > 0 ? `${vvHeight}px` : '100vh' };
+  // Every screen fills the column MobileApp sizes to the visual viewport.
 
   const tabs = snapshot?.tabs || [];
+  const workspaces = snapshot?.workspaces || [];
+  const activeWorkspace = snapshot?.active_workspace ?? 0;
   const selectedTab = tabs.find((t) => t.id === selectedTabId) || null;
 
   // Keep navigation valid as snapshots arrive: if the selected tab/pane vanishes
@@ -216,10 +258,24 @@ function MobileScreens() {
 
   if (!snapshot) {
     return (
-      <div className="flex flex-col h-screen w-screen bg-[#1e1e1e] text-[#d4d4d4]">
+      <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-[#d4d4d4]">
         <TopBar title="rysh" connected={connected} />
         <div className="flex-1 flex items-center justify-center text-[#666] text-[14px]">
           {connected ? 'Loading workspace…' : 'Connecting to rysh…'}
+        </div>
+      </div>
+    );
+  }
+
+  // ── Tasks and task workspaces ────────────────────────────────────────────
+  if (view === 'tasks') {
+    return (
+      <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
+        <TopBar title="Tasks" onBack={() => setView('tabs')} connected={connected} />
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <MobileUIContext.Provider value>
+            <TaskBoard workspaceActions={PHONE_WORKSPACE_ACTIONS} />
+          </MobileUIContext.Provider>
         </div>
       </div>
     );
@@ -230,14 +286,14 @@ function MobileScreens() {
     const found = findPaneInTab(selectedTab, selectedPaneId);
     return (
       <div
-        className="flex flex-col w-screen bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden"
-        style={paneScreenStyle}
+        className="flex flex-col h-full w-full bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden"
       >
         <TopBar
           title={found ? paneLabel(found) : 'pane'}
           subtitle={selectedTab.title}
           onBack={() => {
             setShowFiles(false);
+            setShowMerge(false);
             setView('panes');
           }}
           connected={connected}
@@ -246,7 +302,43 @@ function MobileScreens() {
               <>
                 {/* Out of the pane, onto this device — the direction a phone
                     cannot get any other way (no mouse selection, no scrollback). */}
+                {agenticRunning(found) && (
+                  <button
+                    type="button"
+                    onClick={() => sendCommand('agentic_cancel', { pane_id: found.id })}
+                    className="text-[13px] px-2 py-0.5 rounded bg-[#5f1e1e] border border-[#ff5f5f] text-white active:bg-[#7a2a2a]"
+                    aria-label="Stop the AI run"
+                  >
+                    Stop
+                  </button>
+                )}
                 <PaneCopyButton pane={found} inputMode={getInputMode(found.id)} />
+                {/* ARCH: hide this pane (agent chat) from the lists; it keeps running and Unarchive brings it back. */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setArchiveProblem('');
+                    archivePane(found.id).then(
+                      () => { setShowFiles(false); setShowMerge(false); setView('panes'); },
+                      (e: unknown) => setArchiveProblem(e instanceof Error ? e.message : 'That did not go through.'),
+                    );
+                  }}
+                  className="text-[13px] px-2 py-0.5 rounded bg-[#333] border border-[#555] active:bg-[#444]"
+                  aria-label="Archive this pane"
+                >
+                  Archive
+                </button>
+                {/* C5-REMOTE: the pane's pull request and the C2 merge gate, the desktop's own MergeSection.
+                    The daemon decides whether this door may merge (owner_door_only until cli-core widens it). */}
+                <button
+                  type="button"
+                  onClick={() => setShowMerge((v) => !v)}
+                  className="text-[13px] px-2 py-0.5 rounded bg-[#333] border border-[#555] active:bg-[#444]"
+                  aria-label="Pull request"
+                  aria-pressed={showMerge}
+                >
+                  PR
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowFiles(true)}
@@ -265,6 +357,13 @@ function MobileScreens() {
             onChange={(m) => setInputMode(found.id, m)}
             enabledModes={found.enabled_modes}
           />
+        )}
+        {archiveProblem && <p role="alert" className="px-2 py-1 text-[13px] text-[#ff8787]">{archiveProblem}</p>}
+        {found && <PaneModelPicker pane={found} models={snapshot?.llm_models} />}
+        {found && showMerge && (
+          <section aria-label="Pull request and merge" className="max-h-[60vh] overflow-auto border-b border-[#333] p-2">
+            <MergeSection paneId={found.id} />
+          </section>
         )}
         {found && showFiles && (
           <FileBrowser paneId={found.id} onClose={() => setShowFiles(false)} />
@@ -305,7 +404,7 @@ function MobileScreens() {
   // ── Panes list ───────────────────────────────────────────────────────────
   if (view === 'panes' && selectedTab) {
     return (
-      <div className="flex flex-col h-screen w-screen bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
+      <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
         <TopBar
           title={selectedTab.title || 'tab'}
           subtitle={`${countPanes(selectedTab)} panes`}
@@ -353,9 +452,27 @@ function MobileScreens() {
 
   // ── Tabs list (default) ──────────────────────────────────────────────────
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
+    <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
       <TopBar title="Tabs" connected={connected} />
       <div className="flex-1 overflow-y-auto">
+        {/* C5-REMOTE W1: the desktop Header's workspace switcher, on the phone: same list (snapshot.workspaces) and
+            the same switch_workspace command. */}
+        {workspaces.length > 1 && (
+          <div role="group" aria-label="Workspaces" className="border-b border-[#333]">
+            {workspaces.map((name, i) => (
+              <Row
+                key={`ws-${i}`}
+                active={i === activeWorkspace}
+                activeColor="bg-[#d7af00]"
+                title={name}
+                subtitle={i === activeWorkspace ? 'workspace (open)' : 'workspace'}
+                onClick={() => {
+                  if (i !== activeWorkspace) sendCommand('switch_workspace', { index: i });
+                }}
+              />
+            ))}
+          </div>
+        )}
         {tabs.map((t) => {
           const n = countPanes(t);
           return (
@@ -375,6 +492,8 @@ function MobileScreens() {
         >
           + new tab
         </button>
+        <Row active={false} activeColor="" title="Tasks and workspaces" subtitle="new, archive, claim" onClick={() => setView('tasks')} />
+        <ArchivedPanes />
       </div>
     </div>
   );

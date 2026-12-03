@@ -79,14 +79,41 @@ mac:
   #   notarize:
   #     teamId: <APPLE_TEAM_ID>
 
-# Windows is intentionally absent. rysh-cli sets PTYSupported=false on native
-# Windows (internal/platform/pty_windows.go) because its PTY layer, creack/pty,
-# is a stub there — the binary links and runs, then every pane fails the moment
-# the user opens one. Shipping a terminal multiplexer that cannot allocate a
-# terminal is worse than shipping nothing; WSL2 is the supported path for the
-# CLI. rysh-cli's own release workflow disabled its Chocolatey and WinGet jobs
-# for exactly this reason. Re-enable here once ConPTY lands (design 011) —
-# resources/icon.ico is already generated and waiting.
+# WD (0.2.21): Windows unsigned beta. rysh-cli now runs native Windows panes on
+# ConPTY (internal/platform/pty_windows.go PTYSupported = true; design 011), so
+# the desktop app can ship there. Design: out/e12-wd-windows-desktop-design.md
+# (root). Unsigned: no certificate exists, and signAndEditExecutable: false also
+# means the Mac build needs no Wine (rcedit). SmartScreen warns on first run, so
+# like U-3 on mac the beta is not linked from rysh.ai, and the build script never
+# publishes latest.yml (electron-updater would offer an unsigned update).
+# Pinned by scripts/verify/windows-packaging-config.test.ts.
+win:
+  icon: resources/icon.ico
+  signAndEditExecutable: false
+  artifactName: ${productName}-${version}-win-${arch}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+  extraResources:
+    # x64 only: the build makes one windows/amd64 sidecar. Matches
+    # resolveSidecarBinaryPath() in electron/sidecar.ts.
+    - from: sidecar/rysh-win-x64.exe
+      to: sidecar/rysh-win-x64.exe
+    - from: resources/tray-icon.png
+      to: tray-icon.png
+    - from: resources/tray-icon@2x.png
+      to: tray-icon@2x.png
+
+# Per-user install under %LOCALAPPDATA%: no admin prompt, and the files the app
+# keeps private stay inside the user's own profile.
+nsis:
+  oneClick: true
+  perMachine: false
+  artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
 
 # E-94: Linux only (the hook returns early elsewhere) — puts
 # resources/linux/launcher.sh in front of the Electron binary so an AppImage on

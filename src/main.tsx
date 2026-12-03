@@ -5,6 +5,10 @@ import App from './App';
 import MobileApp from './MobileApp';
 import { AuthGate } from './AuthGate';
 import { pickMobileUI } from './utils/pickMobileUI';
+import { serverBaseFromWindow } from './utils/serverBase';
+
+// FL-3: rysh.ai's /fleet page sets the sandbox relay base on window before loading this bundle.
+serverBaseFromWindow();
 
 // Which React tree mounts (desktop App vs mobile drill-down) is decided once at
 // startup; the selection rules and their precedence live with the function in

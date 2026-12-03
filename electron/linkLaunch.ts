@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto'
 import { join } from 'path'
 import { parseConnectLink } from '../src/utils/connectLink'
 import { parseSandboxDesktopLink } from '../src/utils/sandboxDesktopLink'
+import { privateMode } from './privatePath'
 
 /**
  * CD4 (design 037 on Linux): macOS hands a rysh:// link to the RUNNING app
@@ -39,7 +40,7 @@ export function planLinkLaunch(opts: {
 
 function privateDir(dir: string): boolean {
   const st = lstatSync(dir)
-  if (!st.isDirectory() || (st.mode & 0o077) !== 0) return false
+  if (!st.isDirectory() || !privateMode(st, dir)) return false
   return typeof process.getuid !== 'function' || st.uid === process.getuid()
 }
 
@@ -78,7 +79,7 @@ export function readLinkInbox(dir: string, opts: { sandboxLinks?: boolean } = {}
       try {
         const st = lstatSync(p)
         if (!st.isFile()) continue // a symlink or anything else: never followed, left alone
-        if ((st.mode & 0o077) !== 0) {
+        if (!privateMode(st, p)) {
           unlinkSync(p) // open to others: dropped unread
           continue
         }

@@ -21,14 +21,20 @@ import { DaemonRegistry, isPidAlive } from './daemonRegistry'
 // E-77, founder ruling R18: Quit leaves an adopted, CLI-started daemon
 // running (Detach behaviour). The app stops only daemons it spawned.
 
-/** A stand-in daemon: a separate process answering /health on a free port. */
+/**
+ * The port the fake daemon listens on. Under the AFFECTED tool the sandbox allows exactly one loopback port
+ * (security-lead ledger 181 W-b, B-PINNED) and names it in RYSH_TEST_LOOPBACK_PORT; plain runs use a free one.
+ */
+const LOOPBACK_PORT = /^\d{1,5}$/.test(process.env.RYSH_TEST_LOOPBACK_PORT ?? '') ? Number(process.env.RYSH_TEST_LOOPBACK_PORT) : 0
+
+/** A stand-in daemon: a separate process answering /health on 127.0.0.1 (one at a time, see afterEach). */
 function fakeDaemon(): Promise<{ child: ChildProcess; port: number }> {
   const child = spawn(
     process.execPath,
     [
       '-e',
       `const s=require('http').createServer((q,r)=>{r.writeHead(200);r.end('ok')});` +
-        `s.listen(0,'127.0.0.1',()=>console.log(s.address().port));setInterval(()=>{},1e6)`,
+        `s.listen(${LOOPBACK_PORT},'127.0.0.1',()=>console.log(s.address().port));setInterval(()=>{},1e6)`,
     ],
     { stdio: ['ignore', 'pipe', 'inherit'] },
   )
@@ -47,8 +53,13 @@ beforeEach(() => {
   dirs.home = mkdtempSync(join(tmpdir(), 'e77-home-'))
   cwd = mkdtempSync(join(tmpdir(), 'e77-ws-'))
 })
-afterEach(() => {
-  for (const d of daemons) d.kill('SIGKILL')
+afterEach(async () => {
+  // Wait for each fake daemon to exit, so the next test can bind a pinned port again.
+  await Promise.all(
+    daemons.map((d) =>
+      d.exitCode !== null || d.signalCode !== null ? undefined : new Promise<void>((done) => { d.once('exit', () => done()); d.kill('SIGKILL') }),
+    ),
+  )
   daemons = []
 })
 

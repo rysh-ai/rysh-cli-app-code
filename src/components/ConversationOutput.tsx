@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useCallback, useMemo, useState } from 'react';
 import { useStore } from '../store';
 import { ansiToHtml } from '../utils/ansi';
+import { AnsiText } from '../utils/ansiText';
+import { textOnly } from '../utils/serverBase';
 import type { ConversationMessage } from '../types';
 
 interface Props {
@@ -75,7 +77,7 @@ const ConversationTypeBadge = React.memo(function ConversationTypeBadge({ type }
   );
 });
 
-const SensitiveContent = React.memo(function SensitiveContent({ html }: { html: string }) {
+const SensitiveContent = React.memo(function SensitiveContent({ html, text }: { html: string; text?: string }) {
   const [revealed, setRevealed] = useState(false);
 
   return (
@@ -83,8 +85,10 @@ const SensitiveContent = React.memo(function SensitiveContent({ html }: { html: 
       <div
         className={revealed ? '' : 'blur-sm select-none cursor-pointer'}
         onClick={() => setRevealed(true)}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+        {...(text === undefined ? { dangerouslySetInnerHTML: { __html: html } } : {})}
+      >
+        {text === undefined ? undefined : <AnsiText text={text} />}
+      </div>
       {!revealed && (
         <div className="absolute inset-0 flex items-center justify-center">
           <span className="text-xs text-[#808080] bg-[#1e1e1e] px-2 py-1 rounded border border-[#444] cursor-pointer"
@@ -106,7 +110,9 @@ const StreamingCursor = React.memo(function StreamingCursor() {
 
 const MessageBubble = React.memo(function MessageBubble({ message }: { message: ConversationMessage }) {
   const style = SOURCE_STYLES[message.message_source] || SOURCE_STYLES.external;
-  const contentHtml = useMemo(() => ansiToHtml(message.content), [message.content]);
+  // C5-IOS door (DB-2): a text-only page never builds HTML from the message.
+  const plain = textOnly();
+  const contentHtml = useMemo(() => (plain ? '' : ansiToHtml(message.content)), [message.content, plain]);
   const relativeTime = formatRelativeTime(message.timestamp_ms);
 
   const isSystem = message.message_source === 'system';
@@ -146,7 +152,9 @@ const MessageBubble = React.memo(function MessageBubble({ message }: { message: 
         </div>
 
         {message.sensitive ? (
-          <SensitiveContent html={contentHtml} />
+          <SensitiveContent html={contentHtml} text={plain ? message.content : undefined} />
+        ) : plain ? (
+          <div><AnsiText text={message.content} /></div>
         ) : (
           <div dangerouslySetInnerHTML={{ __html: contentHtml }} />
         )}

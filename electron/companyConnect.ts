@@ -4,6 +4,7 @@ import { hostname } from 'os'
 import { join, relative, resolve, isAbsolute } from 'path'
 import { parseConnectLink, type ConnectTarget } from '../src/utils/connectLink'
 import { isSandboxDesktopLinkArg } from '../src/utils/sandboxDesktopLink'
+import { privateMode } from './privatePath'
 
 /**
  * Company Connect (design 037) — the desktop half of the hand-off.
@@ -160,7 +161,10 @@ function holdsKeyField(v: unknown): boolean {
 }
 
 function isPrivate(path: string, mode: number, what: string): string | null {
-  if ((mode & 0o077) !== 0) return `${path}: ${what} is open to other users (mode ${(mode & 0o777).toString(8)}); it must be private`
+  if (!privateMode({ mode }, path)) {
+    if (process.platform === 'win32') return `${path}: ${what} is outside your user folder; it must be private`
+    return `${path}: ${what} is open to other users (mode ${(mode & 0o777).toString(8)}); it must be private`
+  }
   if (typeof process.getuid === 'function' && lstatSync(path).uid !== process.getuid()) return `${path}: ${what} is not owned by this user`
   return null
 }

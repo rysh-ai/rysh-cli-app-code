@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { ansiToHtml } from '../utils/ansi';
+import { AnsiText } from '../utils/ansiText';
+import { textOnly } from '../utils/serverBase';
 import { cellHeightOf } from '../utils/cellMetrics';
 
 // .vt-screen padding 2px/4px. The cell height comes from utils/cellMetrics,
@@ -71,7 +73,11 @@ export const VTScreen = React.memo(function VTScreen({ lines, cursorRow, echo }:
     <div className="vt-screen">
       <div ref={innerRef} style={{ position: 'relative' }}>
         {lines.map((line, row) => (
-          <div key={row} className="vt-line" dangerouslySetInnerHTML={{ __html: ansiToHtml(line) }} />
+          textOnly() ? (
+            <div key={row} className="vt-line"><AnsiText text={line} /></div>
+          ) : (
+            <div key={row} className="vt-line" dangerouslySetInnerHTML={{ __html: ansiToHtml(line) }} />
+          )
         ))}
         {echo && echo.text ? (
           <span

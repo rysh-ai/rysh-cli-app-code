@@ -3,6 +3,7 @@ import { useStore } from '../store';
 import { sendCommand } from '../utils/commands';
 import type { CompanySnapshot, CompanyActivity } from '../types';
 import { CompanyBooksTab } from './CompanyBooksTab';
+import { companyWebUrl, CompanyWriteControls, grantActive } from './CompanyWriteControls';
 
 interface Props {
   paneId: string;
@@ -20,12 +21,34 @@ const SECTIONS: Array<{ key: Section; label: string }> = [
 ];
 
 /**
+ * CC2-2: where each section's web-only actions live on the company's page (channels, phone, services, Books
+ * writes, settings; the gap list G4-G13). Orders and enquiries sit on the Site tab; the mailbox, services and
+ * activity on the Overview.
+ */
+const SECTION_WEB_TAB: Record<Section, string> = {
+  orders: 'site',
+  enquiries: 'site',
+  email: 'overview',
+  phone: 'phone',
+  services: 'overview',
+  books: 'books',
+  activity: 'overview',
+};
+
+/** The section's page on the web, or '' when the company's server is not safe to open (companyWebUrl). */
+export function sectionWebLink(snap: CompanySnapshot, section: Section): string {
+  return companyWebUrl(snap, SECTION_WEB_TAB[section]);
+}
+
+/**
  * CompanyView (design 037, Company Connect) — the desktop painter for a pane in
  * "company" content mode. It renders the CompanySnapshot the daemon's follower
  * pushes (store.companySnapshot, fed by the `company_snapshot` message) and asks
  * the daemon for the current one on mount (`company_query`). Nothing here talks
  * to the server: the terminal's company_view.go paints the same data from the
- * same daemon, so the two never disagree.
+ * same daemon, so the two never disagree. CC2-1: an order's or enquiry's detail
+ * has status controls, written by the daemon on the key's existing grants
+ * (CompanyWriteControls).
  */
 export const CompanyView = React.memo(function CompanyView({ paneId }: Props) {
   const snap = useStore((s) => s.companySnapshot);
@@ -42,6 +65,10 @@ export const CompanyView = React.memo(function CompanyView({ paneId }: Props) {
   const rows = useMemo(() => buildRows(snap, section), [snap, section]);
   const sel = Math.min(selected[section], Math.max(0, rows.length - 1));
   const current = rows[sel];
+  const order = section === 'orders' && current ? snap?.orders?.find((o) => o.id === current.key) : undefined;
+  const enquiry = section === 'enquiries' && current ? snap?.enquiries?.find((e) => e.id === current.key) : undefined;
+  const canWrite = !!snap && (grantActive(snap, 'order.status') || grantActive(snap, 'enquiry.update'));
+  const webLink = snap ? sectionWebLink(snap, section) : '';
 
   const pick = (i: number) => {
     setSelected((s) => ({ ...s, [section]: i }));
@@ -65,13 +92,24 @@ export const CompanyView = React.memo(function CompanyView({ paneId }: Props) {
             </button>
           );
         })}
+        {webLink && (
+          <a
+            href={webLink}
+            target="_blank"
+            rel="noreferrer"
+            className="ml-auto px-1 py-0.5 text-[#87afff] hover:underline"
+            title="Do what the app cannot here: opens this part of the company page in your browser"
+          >
+            Open on the web ↗
+          </a>
+        )}
       </div>
       {!snap ? (
         <div className="flex-1 flex items-center justify-center text-[#8a8a8a]">
           waiting for the company follower…
         </div>
       ) : section === 'books' ? (
-        <CompanyBooksTab books={snap.books} />
+        <CompanyBooksTab books={snap.books} snap={snap} />
       ) : (
         <div className="flex-1 min-h-0 flex">
           <ul className={`min-h-0 overflow-y-auto ${detailOpen && current ? 'w-2/5 border-r border-[#2a2a2a]' : 'flex-1'}`}>
@@ -90,12 +128,14 @@ export const CompanyView = React.memo(function CompanyView({ paneId }: Props) {
           {detailOpen && current && (
             <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 font-mono whitespace-pre-wrap">
               {current.detail.join('\n')}
+              {snap && order && <CompanyWriteControls key={order.id} snap={snap} kind="order" record={order} />}
+              {snap && enquiry && <CompanyWriteControls key={enquiry.id} snap={snap} kind="enquiry" record={enquiry} />}
             </div>
           )}
         </div>
       )}
       <div className="px-3 py-1 border-t border-[#2a2a2a] text-[11px] text-[#8a8a8a]">
-        read-only · click a row for its detail · refresh with the button above
+        {canWrite ? 'click a row for its detail and status' : 'read-only · click a row for its detail'} · refresh with the button above
       </div>
     </div>
   );

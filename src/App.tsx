@@ -1,8 +1,10 @@
 import { ConnectStatusToast } from './components/ConnectStatusToast';
+import { NotifyToggle, PaneReplyFromUrl } from './push/PushControls';
 import { useEffect } from 'react';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useKeyboard } from './hooks/useKeyboard';
 import { useElectronBridge } from './hooks/useElectronBridge';
+import { useNeedsYouNotify } from './hooks/useNeedsYouNotify';
 import { useWebBridge } from './hooks/useWebBridge';
 import { useClipboard } from './hooks/useClipboard';
 import { useStore } from './store';
@@ -12,6 +14,7 @@ import { Body } from './components/Body';
 import { Footer } from './components/Footer';
 import { ModeOverlay } from './components/ModeOverlay';
 import { ApprovalOverlay } from './components/ApprovalOverlay';
+import { ApprovalsInbox } from './components/ApprovalsInbox';
 import { ConnectionStatus } from './components/ConnectionStatus';
 import { AgentPanel } from './components/AgentPanel';
 import { HumanoidPanel } from './components/HumanoidPanel';
@@ -19,9 +22,11 @@ import { SharePanel } from './components/SharePanel';
 import { ContextMenu } from './components/ContextMenu';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ControlDashboard } from './components/ControlDashboard';
+import { UntrustedBanner } from './components/UntrustedBanner';
 
 export default function App() {
   useElectronBridge();
+  useNeedsYouNotify();
   useWebBridge();
   useWebSocket();
   useKeyboard();
@@ -68,6 +73,7 @@ export default function App() {
   return (
     <div id="app" className="flex flex-col h-screen w-screen">
       <Header />
+      <UntrustedBanner />
       <div className="flex-1 flex overflow-hidden relative">
         {tabBarVertical && <TabBar orientation="vertical" />}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
@@ -81,6 +87,10 @@ export default function App() {
       <ConnectionStatus />
       <ModeOverlay />
       <ApprovalOverlay />
+      <ApprovalsInbox />
+      {/* W5: "agent needs you" notifications in this browser, and the reply a click opens. */}
+      <NotifyToggle />
+      <PaneReplyFromUrl />
       <ConnectStatusToast />
       <ContextMenu />
       <ControlDashboard />

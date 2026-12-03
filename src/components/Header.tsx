@@ -4,6 +4,7 @@ import { useStore } from '../store';
 import { daemonTokenSource } from '../meeting/daemonToken';
 import { sendCommand, sendControlStatus } from '../utils/commands';
 import { TabBar, toggleTabOrientation, useTabBarVertical } from './TabBar';
+import { SessionTools } from './SessionTools';
 
 // LiveKit is large; load it only when a meeting is opened.
 const MeetingPanel = lazy(() => import('./MeetingPanel').then((m) => ({ default: m.MeetingPanel })));
@@ -204,6 +205,8 @@ function Toolbar() {
           <MeetingPanel onClose={() => setMeetingOpen(false)} tokenSource={daemonTokenSource} />
         </Suspense>
       )}
+      {/* DESK-CATCHUP G5/G6: chat search and the agents tree / stop-all (##search, ##agents). */}
+      <SessionTools />
       {/* Broadcast a bash command across a scope (##cmd, rysh-cli 7b29e63) */}
       <div className="relative shrink-0">
         <span

@@ -144,7 +144,7 @@ export function ansiToHtml(text: string): string {
  * runs afterwards and tolerates/strips any stray escapes), which keeps this cheap
  * and dependency-free.
  */
-function collapseCarriageReturns(line: string): string {
+export function collapseCarriageReturns(line: string): string {
   if (line.indexOf('\r') === -1) return line;
   let buf = '';
   for (const seg of line.split('\r')) {

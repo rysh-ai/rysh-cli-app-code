@@ -1,10 +1,15 @@
-import { app, BrowserWindow, dialog, shell, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell, session } from 'electron'
 import { join, basename } from 'path'
 import { is } from '@electron-toolkit/utils'
 import { SidecarManager, resolveSidecarBinaryPath } from './sidecar'
 import { installControlSecretHeader } from './controlSecret'
+import { installSubframeBelt } from './artifactBelt'
+import { registerArtifactHandlers } from './artifactFetch'
 import { registerFaceTimeHandlers } from './facetime'
+import { registerNeedsYouNotify } from './needsYouNotify'
+import { externalLinkAllowed } from './externalLink'
 import { CliRemoteSetupRunner, registerRemoteSetupHandlers } from './remoteSetup'
+import { CliUsageHistoryRunner, registerUsageHistoryHandlers } from './usageHistory'
 import { registerMeetingReportHandler } from './meetingReport'
 import { pathToFileURL } from 'node:url'
 import { WebPaneManager } from './webPaneManager'
@@ -315,9 +320,10 @@ function createWindow(): BrowserWindow {
     win.focus()
   })
 
-  // Open external links in the default browser
+  // Open external links in the default browser: web links and mail only
+  // (externalLink.ts); any other scheme is dropped, never handed to the OS.
   win.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (externalLinkAllowed(details.url)) void shell.openExternal(details.url)
     return { action: 'deny' }
   })
 
@@ -332,8 +338,15 @@ function createWindow(): BrowserWindow {
     ? process.env['ELECTRON_RENDERER_URL']
     : pathToFileURL(join(__dirname, '../renderer/index.html')).href
   registerFaceTimeHandlers(win, rendererURL, resolveSidecarBinaryPath)
+  registerNeedsYouNotify(win, rendererURL, { ipc: ipcMain, Notification })
   registerRemoteSetupHandlers(win, rendererURL, new CliRemoteSetupRunner(resolveSidecarBinaryPath, () => workspaceManager?.getCurrent()?.path ?? null))
+  registerUsageHistoryHandlers(win, rendererURL, new CliUsageHistoryRunner(resolveSidecarBinaryPath, () => workspaceManager?.getCurrent()?.path ?? null))
   registerMeetingReportHandler(win, rendererURL)
+  // E7-ART ART-7: artifact reads go through main, which holds the daemon's port and secret.
+  registerArtifactHandlers(win, rendererURL, () => {
+    const sc = sidecarManager
+    return sc ? { port: sc.getPort(), secret: sc.getControlSecret() ?? '' } : null
+  })
   return win
 }
 
@@ -800,6 +813,14 @@ app.whenReady().then(async () => {
     const sc = sidecarManager
     if (!w || w.isDestroyed() || !sc) return null
     return { webContentsId: w.webContents.id, port: sc.getPort(), secret: sc.getControlSecret() ?? '' }
+  })
+
+  // E7-ART I-3: the app window has no subframes of its own; artifact srcdoc frames must never reach the network or
+  // the daemon port (where the header above would carry the control secret). Every request a subframe of the app
+  // window makes is cancelled; the window's own requests pass. Read per request, like the target above.
+  installSubframeBelt(session.defaultSession, () => {
+    const w = mainWindow
+    return w && !w.isDestroyed() ? w.webContents.id : null
   })
 
   // Boot policy: if THIS instance's profile previously had a workspace open

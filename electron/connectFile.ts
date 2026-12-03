@@ -1,6 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { ConnectTarget } from '../src/utils/connectLink'
+import { privateMode } from './privatePath'
 
 /**
  * S2.3 (design 037, plan v4 R4): the connect file, the fallback when the browser
@@ -128,7 +129,7 @@ export function connectFileDirs(home: string): string[] {
 function ownRegular(path: string): { mtimeMs: number } | null {
   try {
     const st = lstatSync(path)
-    if (!st.isFile() || (st.mode & 0o022) !== 0 || st.size > MAX_BYTES) return null
+    if (!st.isFile() || !privateMode(st, path, 0o022) || st.size > MAX_BYTES) return null
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return null
     return { mtimeMs: st.mtimeMs }
   } catch {

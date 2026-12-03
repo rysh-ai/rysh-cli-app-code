@@ -4,6 +4,9 @@ import { is } from '@electron-toolkit/utils'
 import { getSidecarVersion } from './sidecar'
 import type { WorkspaceInfo } from './workspaceManager'
 
+/** The name the user sees in the macOS app menu (electron-builder productName). */
+const APP_DISPLAY_NAME = 'Rysh'
+
 export interface MenuManagerOptions {
   onOpenWorkspace?: () => void
   onSelectWorkspace?: (path: string) => void
@@ -52,7 +55,7 @@ export class NativeMenuManager {
    */
   private setupAboutPanel(): void {
     app.setAboutPanelOptions({
-      applicationName: 'Rysh',
+      applicationName: APP_DISPLAY_NAME,
       applicationVersion: app.getVersion(),
       version: `rysh ${getSidecarVersion()}`,
       copyright: 'Copyright © 2024-2026 Rysh',
@@ -92,17 +95,20 @@ export class NativeMenuManager {
       ...(isMac
         ? [
             {
-              label: app.name,
+              // Not app.name: in the packaged app that is the package name
+              // ("rysh-cli-app"), and it also names the userData folder, so the
+              // app keeps it and the menu says Rysh (qa CC1-F1 finding).
+              label: APP_DISPLAY_NAME,
               submenu: [
-                { role: 'about' as const },
+                { role: 'about' as const, label: `About ${APP_DISPLAY_NAME}` },
                 { type: 'separator' as const },
                 { role: 'services' as const },
                 { type: 'separator' as const },
-                { role: 'hide' as const },
+                { role: 'hide' as const, label: `Hide ${APP_DISPLAY_NAME}` },
                 { role: 'hideOthers' as const },
                 { role: 'unhide' as const },
                 { type: 'separator' as const },
-                { role: 'quit' as const },
+                { role: 'quit' as const, label: `Quit ${APP_DISPLAY_NAME}` },
               ],
             },
           ]

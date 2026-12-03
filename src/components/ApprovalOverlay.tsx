@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { renderDiffHtml } from '../utils/diff';
+import { DiffText } from '../utils/ansiText';
+import { textOnly } from '../utils/serverBase';
 import { submitApproval } from '../utils/approvals';
 
 // One dialog, two input methods. The desktop answers with y/Y/n/N/Esc
@@ -127,12 +129,16 @@ export function ApprovalOverlay() {
           {req.description || 'A tool action requires your approval.'}
         </div>
 
-        {req.diff?.unified_diff && (
+        {req.diff?.unified_diff && (textOnly() ? (
+          <div className="bg-[#1a1a1a] border border-[#444] rounded px-2 py-2 my-2 max-h-[300px] overflow-auto text-[12px] whitespace-pre-wrap font-mono">
+            <DiffText diff={req.diff.unified_diff} />
+          </div>
+        ) : (
           <div
             className="bg-[#1a1a1a] border border-[#444] rounded px-2 py-2 my-2 max-h-[300px] overflow-auto text-[12px] whitespace-pre-wrap font-mono"
             dangerouslySetInnerHTML={{ __html: renderDiffHtml(req.diff.unified_diff) }}
           />
-        )}
+        ))}
 
         {req.choices && req.choices.length > 0 && <ChoiceList choices={req.choices} />}
 

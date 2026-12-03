@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto'
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { basename, dirname, join } from 'path'
+import { privateMode } from './privatePath'
 
 /**
  * The per-launch secret for the desktop app's local connection to its daemon.
@@ -95,7 +96,7 @@ export function readSecretFile(path: string | null | undefined): string | null {
   try {
     const st = lstatSync(path)
     if (!st.isFile()) return null
-    if ((st.mode & 0o077) !== 0) return null
+    if (!privateMode(st, path)) return null
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return null
     const lines = readFileSync(path, 'utf-8').split('\n').filter((l) => l !== '')
     if (lines.length !== 1) return null

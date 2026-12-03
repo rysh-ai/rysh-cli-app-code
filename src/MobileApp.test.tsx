@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import MobileApp from './MobileApp';
 import { useStore } from './store';
 import type { PendingApproval, WorkspaceSnapshot } from './types';
@@ -20,6 +20,9 @@ import type { PendingApproval, WorkspaceSnapshot } from './types';
 // content plane, and jsdom would dial a real ws://localhost. Seed the store the
 // way the socket would.
 vi.mock('./hooks/useWebSocket', () => ({ useWebSocket: () => undefined }));
+const arch = vi.hoisted(() => ({ archivePane: vi.fn(), unarchivePane: vi.fn(), listArchived: vi.fn(async (): Promise<unknown[]> => []) }));
+vi.mock('./utils/archiveApi', () => arch);
+vi.mock('./components/MergeSection', () => ({ MergeSection: ({ paneId }: { paneId: string }) => <div data-testid="merge">{paneId}</div> }));
 
 const SNAPSHOT: WorkspaceSnapshot = {
   tabs: [
@@ -95,6 +98,7 @@ function approvalSent(send: ReturnType<typeof vi.fn>) {
 }
 
 afterEach(() => {
+  arch.listArchived.mockReset().mockResolvedValue([]);
   act(() => {
     useStore.setState({
       snapshot: null,
@@ -322,5 +326,177 @@ describe('MobileApp — answering a question from the phone', () => {
     expect(approvalSent(send)).toEqual([
       { pane_id: 'pane-1', request_id: 'req-q', decision: 'choice_selected', reason: 'sqlite', choice_idx: 1 },
     ]);
+  });
+});
+
+// Sprint 0.2.20 (desktop review S1): the phone shows the untrusted-workspace
+// banner too, on every screen (the phone web UI runs only the daemon as well).
+describe('MobileApp — untrusted workspace', () => {
+  it('shows the banner from the snapshot, outside the drill-down', () => {
+    act(() => {
+      useStore.setState({
+        snapshot: { ...SNAPSHOT, workspace_untrusted: true, workspace_trust_why: 'not approved on this machine' } as WorkspaceSnapshot,
+        connected: true,
+      });
+    });
+    render(<MobileApp />);
+    const banner = screen.getByRole('status');
+    expect(banner.textContent).toContain('Workspace not trusted');
+    expect(banner.textContent).toContain('##ws trust status');
+  });
+
+  // CW-E10 (11-28): the banner was a fixed layer at the top; on a phone its text wraps to ~116 px and covered the
+  // first tab row, so tab 1 could not be tapped (qa run 20, Chrome repro out/rysh-mobile-web-tapcheck). It is now
+  // part of the page: a block above the screen in the same column, never a fixed layer over it.
+  it('puts the banner in the page above the tabs, not as a fixed layer over the first tab', () => {
+    act(() => {
+      useStore.setState({ snapshot: { ...SNAPSHOT, workspace_untrusted: true } as WorkspaceSnapshot, connected: true });
+    });
+    render(<MobileApp />);
+    const banner = screen.getByRole('status');
+    const tab = screen.getByRole('button', { name: /build/ });
+    expect(banner.closest('.fixed')).toBeNull();
+    expect(banner.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(banner.parentElement?.contains(tab)).toBe(true);
+    fireEvent.click(tab);
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+  });
+
+  it('shows nothing when the workspace is trusted', () => {
+    act(() => {
+      useStore.setState({ snapshot: SNAPSHOT, connected: true });
+    });
+    render(<MobileApp />);
+    expect(screen.queryByText(/Workspace not trusted/)).not.toBeInTheDocument();
+  });
+});
+
+// C5-REMOTE (0.2.22): phone remote control through the session's own web server, with the commands the desktop
+// already sends (out/web-c5-remote-gap-2026-11-22.md W1, W2). No new API.
+function commandsSent(send: ReturnType<typeof vi.fn>) {
+  return send.mock.calls.map((c) => JSON.parse(c[0] as string)).filter((m) => m.type === 'command').map((m) => m.data);
+}
+
+describe('MobileApp — switching workspaces from the phone (W1)', () => {
+  it('lists the workspaces and switches with switch_workspace, like the desktop header', () => {
+    const send = pendingOnPhone(null);
+    act(() => {
+      useStore.setState({ snapshot: { ...SNAPSHOT, workspaces: ['default', 'docs'], active_workspace: 0 } });
+    });
+    render(<MobileApp />);
+    const group = screen.getByRole('group', { name: 'Workspaces' });
+    expect(group).toHaveTextContent('default');
+    fireEvent.click(screen.getByText('docs'));
+    expect(commandsSent(send)).toContainEqual({ action: 'switch_workspace', params: { index: 1 } });
+    send.mockClear();
+    fireEvent.click(screen.getByText('default'));
+    expect(commandsSent(send).filter((c) => c.action === 'switch_workspace')).toEqual([]);
+  });
+
+  it('shows no workspace list with one workspace', () => {
+    pendingOnPhone(null);
+    act(() => {
+      useStore.setState({ snapshot: { ...SNAPSHOT, workspaces: ['default'], active_workspace: 0 } });
+    });
+    render(<MobileApp />);
+    expect(screen.queryByRole('group', { name: 'Workspaces' })).toBeNull();
+  });
+});
+
+describe('MobileApp — stopping a built-in AI run from the phone (W2)', () => {
+  // The pane screen mounts PaneBox, which watches its size; jsdom has no ResizeObserver.
+  beforeAll(() => {
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  });
+  const withStatus = (status: string) => {
+    const pane = { ...SNAPSHOT.tabs[0].lanes[0].pane_groups[0].panes[0], status };
+    const tab = { ...SNAPSHOT.tabs[0], lanes: [{ ...SNAPSHOT.tabs[0].lanes[0], pane_groups: [{ ...SNAPSHOT.tabs[0].lanes[0].pane_groups[0], panes: [pane] }] }] };
+    return { ...SNAPSHOT, tabs: [tab] };
+  };
+  const openPane = () => {
+    render(<MobileApp />);
+    fireEvent.click(screen.getByText('build'));
+    fireEvent.click(screen.getByText('claude'));
+  };
+
+  it('a running [agentic] pane has a Stop button that sends agentic_cancel, as Ctrl+C does on the desktop', () => {
+    const send = pendingOnPhone(null);
+    act(() => { useStore.setState({ snapshot: withStatus('[agentic] thinking') }); });
+    openPane();
+    send.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the AI run' }));
+    expect(commandsSent(send)).toEqual([{ action: 'agentic_cancel', params: { pane_id: 'pane-1' } }]);
+  });
+
+  it.each(['[agentic] done', '[agentic] error', 'waiting', ''])('no Stop button when the status is %j', (status) => {
+    pendingOnPhone(null);
+    act(() => { useStore.setState({ snapshot: withStatus(status) }); });
+    openPane();
+    expect(screen.queryByRole('button', { name: 'Stop the AI run' })).toBeNull();
+  });
+});
+
+describe('MobileApp — the pane pull request and the C2 merge gate from the phone', () => {
+  beforeAll(() => {
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  });
+  it('PR opens the desktop MergeSection for this pane and closes again; back closes it too', () => {
+    pendingOnPhone(null);
+    render(<MobileApp />);
+    fireEvent.click(screen.getByText('build'));
+    fireEvent.click(screen.getByText('claude'));
+    expect(screen.queryByTestId('merge')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Pull request' }));
+    expect(screen.getByRole('region', { name: 'Pull request and merge' })).toHaveTextContent('pane-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Pull request' }));
+    expect(screen.queryByTestId('merge')).toBeNull();
+  });
+});
+
+describe('MobileApp — archiving a pane from the phone (ARCH)', () => {
+  beforeAll(() => {
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  });
+  const openPane = () => {
+    pendingOnPhone(null);
+    render(<MobileApp />);
+    fireEvent.click(screen.getByText('build'));
+    fireEvent.click(screen.getByText('claude'));
+  };
+  it('Archive posts the archive for this pane and goes back to the pane list', async () => {
+    arch.listArchived.mockResolvedValue([]);
+    arch.archivePane.mockReset().mockResolvedValue(undefined);
+    openPane();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive this pane' }));
+    expect(arch.archivePane).toHaveBeenCalledWith('pane-1');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Archive this pane' })).toBeNull());
+  });
+  it('a refusal (no control mode) stays on the pane and says why', async () => {
+    arch.listArchived.mockResolvedValue([]);
+    arch.archivePane.mockReset().mockRejectedValue(new Error('Archiving needs control mode on this session.'));
+    openPane();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive this pane' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('needs control mode');
+    expect(screen.getByRole('button', { name: 'Archive this pane' })).toBeInTheDocument();
+  });
+  it('the tabs list shows archived panes with Unarchive', async () => {
+    arch.listArchived.mockReset().mockResolvedValueOnce([{ id: 'p9', name: 'old chat', tab: 'build', program: 'claude', archived_at: '' }]).mockResolvedValue([]);
+    arch.unarchivePane.mockReset().mockResolvedValue(undefined);
+    pendingOnPhone(null);
+    render(<MobileApp />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unarchive old chat' }));
+    expect(arch.unarchivePane).toHaveBeenCalledWith('p9');
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Archived panes' })).toBeNull());
+  });
+});
+
+describe('MobileApp — tasks and task workspaces from the phone (W4)', () => {
+  it('opens the task board from the tabs list, with archive as the only workspace verb', () => {
+    pendingOnPhone(null);
+    render(<MobileApp />);
+    fireEvent.click(screen.getByText('Tasks and workspaces'));
+    expect(screen.getByLabelText('New workspace')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /back/i }));
+    expect(screen.getByText('Tasks and workspaces')).toBeInTheDocument();
   });
 });

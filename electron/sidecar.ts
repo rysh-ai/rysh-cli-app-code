@@ -880,8 +880,7 @@ export function resolveSidecarBinaryPath(): string {
   } else if (platform === 'linux') {
     binaryName += `-linux-${arch === 'arm64' ? 'arm64' : 'x64'}`
   } else if (platform === 'win32') {
-    // Not a shipping target — rysh has no PTY on native Windows. Kept so a dev
-    // run on Windows resolves to something nameable rather than "rysh".
+    // WD unsigned beta, x64 only (electron-builder.yml win.extraResources).
     binaryName += '-win-x64.exe'
   }
 

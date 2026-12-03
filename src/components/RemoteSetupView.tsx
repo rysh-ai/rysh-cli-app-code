@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { httpUrl } from '../utils/safeUrl'
 import {
   SETUP_CHANNEL_LABELS, SETUP_CHANNEL_ORDER, SETUP_CRED_FIELDS, SETUP_OWNER_HINTS,
   type SetupBinding, type SetupChannel, type SetupCheck, type SetupLink,
@@ -37,8 +38,11 @@ function Checks({ checks }: { checks: SetupCheck[] }) {
 }
 
 function ExternalLink({ link }: { link: SetupLink }) {
-  // target=_blank goes through the main window's open handler → default browser.
-  return <a href={link.url} target="_blank" rel="noreferrer" className="text-[#87afff] underline">{link.label}</a>
+  // target=_blank goes through the main window's open handler → default browser. FL3-1: the URL comes from daemon
+  // data, so only http(s) becomes a link; anything else shows the label as plain text.
+  const href = httpUrl(link.url)
+  if (!href) return <span>{link.label}</span>
+  return <a href={href} target="_blank" rel="noreferrer" className="text-[#87afff] underline">{link.label}</a>
 }
 
 function botFrom(binding?: SetupBinding): string {

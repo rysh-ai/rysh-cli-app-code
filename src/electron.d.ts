@@ -33,7 +33,17 @@ interface WorkspaceInfo {
 
 interface ElectronAPI {
   facetime: import('./types/facetime').FaceTimeAPI
+  /** G1b: the panes that need the user now (main shows native notifications); onFocus: a notification was clicked. */
+  needsYou: {
+    update: (panes: { id: string; title: string; reason: string }[]) => Promise<void>
+    onFocus: (cb: (paneId: string) => void) => () => void
+  }
   remoteSetup: import('./types/remoteSetup').RemoteSetupAPI
+  artifacts: {
+    list: (paneId: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
+    get: (paneId: string, name: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
+  }
+  usageHistory: import('./types/usageHistory').UsageHistoryAPI
   /** Opens a meeting's report.md (E-81); the main process accepts only that file. */
   openMeetingReport: (meetingId: string, path: string) => Promise<{ success: boolean; error?: string }>
   getPort: () => Promise<number>

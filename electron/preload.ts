@@ -1,5 +1,6 @@
 import type { FaceTimeAPI } from '../src/types/facetime'
 import type { RemoteSetupAPI } from '../src/types/remoteSetup'
+import type { UsageHistoryAPI } from '../src/types/usageHistory'
 import { contextBridge, ipcRenderer } from 'electron'
 
 /**
@@ -28,8 +29,20 @@ export interface WorkspaceInfo {
 
 export interface ElectronAPI {
   facetime: FaceTimeAPI
+  /** G1b: the panes that need the user now (main shows native notifications); onFocus: a notification was clicked. */
+  needsYou: {
+    update: (panes: { id: string; title: string; reason: string }[]) => Promise<void>
+    onFocus: (cb: (paneId: string) => void) => () => void
+  }
   /** Set up remote access (E33): drives the bundled `rysh setup`; credentials go to main once, on hold. */
   remoteSetup: RemoteSetupAPI
+  /** E7-ART: the daemon's artifact API, read by main (the packaged window is file://, the daemon has no CORS). */
+  artifacts: {
+    list: (paneId: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
+    get: (paneId: string, name: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
+  }
+  /** Usage history (design 096 H-4): runs the bundled `rysh usage history --json`. */
+  usageHistory: UsageHistoryAPI
   /** Opens a meeting's report.md (E-81); the main process accepts only that file. */
   openMeetingReport: (meetingId: string, path: string) => Promise<{ success: boolean; error?: string }>
   // App info
@@ -112,6 +125,16 @@ export interface ElectronAPI {
 }
 
 const api: ElectronAPI = {
+  needsYou: {
+    update: (panes) => ipcRenderer.invoke('needs-you:update', panes),
+    onFocus: (cb) => {
+      const h = (_e: unknown, paneId: unknown) => {
+        if (typeof paneId === 'string') cb(paneId)
+      }
+      ipcRenderer.on('needs-you:focus', h)
+      return () => ipcRenderer.removeListener('needs-you:focus', h)
+    },
+  },
   facetime: {
     doctor: () => ipcRenderer.invoke('facetime-doctor'),
     contacts: (search, offset = 0) => ipcRenderer.invoke('facetime-contacts', search, offset),
@@ -125,6 +148,13 @@ const api: ElectronAPI = {
     verify: (channel) => ipcRenderer.invoke('remote-setup:verify', channel),
     bindings: () => ipcRenderer.invoke('remote-setup:bindings'),
     cancel: () => ipcRenderer.invoke('remote-setup:cancel'),
+  },
+  artifacts: {
+    list: (paneId) => ipcRenderer.invoke('artifact:list', paneId),
+    get: (paneId, name) => ipcRenderer.invoke('artifact:get', paneId, name),
+  },
+  usageHistory: {
+    load: (days) => ipcRenderer.invoke('usage-history:load', days),
   },
   openMeetingReport: (meetingId, path) => ipcRenderer.invoke('meeting-open-report', meetingId, path),
   // App info

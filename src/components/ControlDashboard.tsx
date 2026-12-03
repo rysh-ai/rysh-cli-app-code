@@ -4,6 +4,12 @@ import { sendCommand, sendControlStatus } from '../utils/commands';
 import { ChannelsView } from './ChannelsView';
 import { PairingsView } from './PairingsView';
 import { HumanoidsView } from './HumanoidsView';
+import { PackagesView } from './PackagesView';
+import { UsageHistoryView } from './UsageHistoryView';
+import { DevicesView } from './DevicesView';
+import { PortsView } from './PortsView';
+import { TaskBoard } from '../taskboard/TaskBoard';
+import { useTaskBoardReady } from '../taskboard/available';
 import type { DashboardTab } from '../types';
 
 /**
@@ -18,6 +24,15 @@ const TABS: { id: DashboardTab; label: string }[] = [
   { id: 'channels', label: 'Channels' },
   { id: 'pairings', label: 'Pairings' },
   { id: 'humanoids', label: 'Humanoids' },
+  // TB task board (S2): workspace-wide, like the three above (desktop 11-13).
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'packages', label: 'Packages' },
+  // E6-HIST H-4 (design 096): this machine's agent usage (desktop bridge, else the web route).
+  { id: 'usage', label: 'Usage' },
+  // Design 119 S1: browsers and phones signed in to the web UI.
+  { id: 'devices', label: 'Devices' },
+  // Design 120 S2: ports the panes listen on; a forward opens only here (ledger 1296).
+  { id: 'ports', label: 'Ports' },
 ];
 
 export const ControlDashboard = React.memo(function ControlDashboard() {
@@ -27,6 +42,8 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
   const setDashboardTab = useStore((s) => s.setDashboardTab);
   const controlEnabled = useStore((s) => s.controlEnabled);
   const connected = useStore((s) => s.connected);
+  // TB: no Tasks tab until this daemon answers task_command (an older daemon ignores it).
+  const tasksReady = useTaskBoardReady((s) => s.ready);
 
   // Refresh the roster (which carries live ChannelStatus) while open.
   useEffect(() => {
@@ -70,7 +87,7 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
 
       {/* Tabs */}
       <div className="flex items-center gap-1 px-3 py-2 border-b border-[#333]">
-        {TABS.map((tab) => (
+        {TABS.filter((tab) => tab.id !== 'tasks' || tasksReady).map((tab) => (
           <button
             key={tab.id}
             onClick={() => setDashboardTab(tab.id)}
@@ -90,6 +107,11 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
         {dashboardTab === 'channels' && <ChannelsView />}
         {dashboardTab === 'pairings' && <PairingsView />}
         {dashboardTab === 'humanoids' && <HumanoidsView />}
+        {dashboardTab === 'tasks' && tasksReady && <TaskBoard />}
+        {dashboardTab === 'packages' && <PackagesView />}
+        {dashboardTab === 'usage' && <UsageHistoryView />}
+        {dashboardTab === 'devices' && <DevicesView />}
+        {dashboardTab === 'ports' && <PortsView />}
       </div>
     </div>
   );

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useStore, findPane } from '../store';
 import { sendCommand } from '../utils/commands';
+import { httpUrl } from '../utils/safeUrl';
+import { textOnly } from '../utils/serverBase';
 import { BrowserAgentChat } from './BrowserAgentChat';
 import {
   MOVE_THROTTLE_MS,
@@ -167,11 +169,14 @@ export const WebPaneView = React.memo(function WebPaneView({ paneId, meeting }: 
       <div className="flex-1 flex items-center justify-center text-[#888] p-5 text-center text-sm">
         <div>
           <div className="text-base mb-2">Open this session in the Rysh desktop app to join the meeting here</div>
-          {webUrl && (
-            <a href={webUrl} target="_blank" rel="noreferrer" className="text-[#87d7ff] underline break-all">
+          {/* FL3-1: webUrl comes from daemon data; only an http(s) URL becomes a link. */}
+          {webUrl && (httpUrl(webUrl) ? (
+            <a href={httpUrl(webUrl)} target="_blank" rel="noreferrer" className="text-[#87d7ff] underline break-all">
               {webUrl}
             </a>
-          )}
+          ) : (
+            <span className="break-all">{webUrl}</span>
+          ))}
         </div>
       </div>
     );
@@ -308,6 +313,20 @@ function ServerWebPaneView({
   const frame = useStore((s) => s.webPaneFrames[paneId]);
   const error = useStore((s) => s.webPaneErrors[paneId]);
   const connected = useStore((s) => s.connected);
+  const myControl = useStore((s) => s.webPaneControl[paneId]);
+
+  // ── Control lock (design 120 S1, B-7) ────────────────────────────────────
+  // The pane's browser is shared with the agent. Frames name who drives it;
+  // viewer input needs the lock, taken with "Take control" (the server refuses
+  // input without it). This client holds it when its own webpane_control answer
+  // matches the frame's controller. A server without the lock sends no
+  // controller, and input stays open as before.
+  const controller = frame?.controller;
+  const lockAware = controller !== undefined;
+  const mine = controller !== undefined && controller.startsWith('user:') && myControl === controller;
+  const otherHolds = controller !== undefined && controller !== 'agent' && !mine;
+  const canDrive = !lockAware || mine;
+  const watchers = frame?.watchers || [];
 
   const [urlText, setUrlText] = useState('');
   const urlFocusedRef = useRef(false);
@@ -340,7 +359,11 @@ function ServerWebPaneView({
   // measured size, and the server maps into source space (utils/webPaneInput).
   const imgRef = useRef<HTMLImageElement>(null);
   const lastMoveRef = useRef(0);
-  const showsFrame = !error && !!frame?.screenshot;
+  // An error over a live frame is a banner above it: with a screencast a still
+  // page sends no new frame to clear the error, and blanking the pane until then
+  // hides the page the error is about.
+  const errorOverFrame = !!error && !!frame?.screenshot && !textOnly();
+  const showsFrame = !!frame?.screenshot && (!error || errorOverFrame);
 
   const sendPointer = useCallback(
     (
@@ -349,13 +372,13 @@ function ServerWebPaneView({
       extra?: Record<string, unknown>
     ): boolean => {
       const el = imgRef.current;
-      if (!el) return false;
+      if (!el || !canDrive) return false;
       const params = pointerAt(paneId, kind, e, el.getBoundingClientRect());
       if (!params) return false;
       sendCommand('webpane_input', { ...params, ...extra });
       return true;
     },
-    [paneId]
+    [paneId, canDrive]
   );
 
   const handleClick = useCallback(
@@ -404,7 +427,7 @@ function ServerWebPaneView({
       // swallows the whole keyboard has no way back out (mirrors PaneBox's
       // treatment of an interactive PTY).
       if (isMuxChord(e)) return;
-      if (!isForwardableKey(e.key)) return;
+      if (!isForwardableKey(e.key) || !canDrive) return;
       e.preventDefault();
       e.stopPropagation();
       sendCommand('webpane_input', {
@@ -414,7 +437,7 @@ function ServerWebPaneView({
         modifiers: modifiersOf(e),
       });
     },
-    [paneId]
+    [paneId, canDrive]
   );
 
   useEffect(() => {
@@ -452,24 +475,51 @@ function ServerWebPaneView({
       {/* Navigation toolbar — same gestures as the desktop pane, executed by
           the server-side browser. */}
       <div className="web-pane-toolbar">
-        <button onClick={() => sendCommand('webpane_back', { pane_id: paneId })} title="Back">
+        <button disabled={!canDrive} onClick={() => sendCommand('webpane_back', { pane_id: paneId })} title="Back">
           &#9664;
         </button>
-        <button onClick={() => sendCommand('webpane_forward', { pane_id: paneId })} title="Forward">
+        <button disabled={!canDrive} onClick={() => sendCommand('webpane_forward', { pane_id: paneId })} title="Forward">
           &#9654;
         </button>
-        <button onClick={() => sendCommand('webpane_reload', { pane_id: paneId })} title="Reload">
+        <button disabled={!canDrive} onClick={() => sendCommand('webpane_reload', { pane_id: paneId })} title="Reload">
           &#8635;
         </button>
         <span
           className="whitespace-nowrap text-[9px] uppercase tracking-wider text-[#5fafaf] select-none"
-          title="This page runs in a server-side browser; the pane shows a live view (~1 frame/s)."
+          title="This page runs in a server-side browser; the pane shows a live view."
         >
           server view
         </span>
+        {lockAware && (
+          <span className="flex items-center gap-1 whitespace-nowrap text-[10px] select-none">
+            <span className={mine ? 'text-[#87d787]' : otherHolds ? 'text-[#ffaf5f]' : 'text-[#808080]'}>
+              {mine ? 'You have control' : otherHolds ? 'Another viewer has control' : 'The agent is driving'}
+            </span>
+            <span className="text-[#666]" title={watchers.join(', ')}>
+              · {watchers.length} watching
+            </span>
+            {mine ? (
+              <button
+                onClick={() => sendCommand('webpane_release', { pane_id: paneId })}
+                title="Hand the browser back to the agent"
+              >
+                Release
+              </button>
+            ) : (
+              <button
+                disabled={otherHolds}
+                onClick={() => sendCommand('webpane_take_control', { pane_id: paneId })}
+                title={otherHolds ? 'Another viewer drives this browser until they release it' : 'Drive the browser yourself; the agent waits until you release it'}
+              >
+                Take control
+              </button>
+            )}
+          </span>
+        )}
         <input
           type="text"
           className="web-pane-url-bar"
+          disabled={!canDrive}
           value={urlText}
           placeholder="Enter URL..."
           onChange={(e) => setUrlText(e.target.value)}
@@ -491,10 +541,17 @@ function ServerWebPaneView({
         />
       </div>
 
+      {errorOverFrame && (
+        <div className="px-2 py-1 text-[12px] text-[#ff8787] border-b border-[#333] bg-[#1a1a1a]">{error}</div>
+      )}
+
       {/* Frame area: latest server-side screenshot, or the current state. */}
       <div className="flex-1 min-h-0 overflow-auto bg-[#101010] flex items-start justify-center">
-        {error ? (
+        {error && !errorOverFrame ? (
           <div className="p-5 text-center text-[13px] text-[#ff8787] max-w-[560px]">{error}</div>
+        ) : frame?.screenshot && textOnly() ? (
+          // C5-IOS door (DB-2): no data: URL from session bytes on a text-only page.
+          <div className="p-5 text-center text-[13px] text-[#999]">The page view is not shown here.</div>
         ) : frame?.screenshot ? (
           <img
             ref={imgRef}
@@ -503,7 +560,7 @@ function ServerWebPaneView({
             className="max-w-full h-auto outline-none"
             draggable={false}
             tabIndex={0}
-            title="Click to focus, then type — input is forwarded to the page"
+            title={canDrive ? 'Click to focus, then type — input is forwarded to the page' : 'Take control to use the page'}
             onClick={handleClick}
             onAuxClick={handleAuxClick}
             onContextMenu={handleContextMenu}
