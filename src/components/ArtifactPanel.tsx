@@ -3,10 +3,14 @@ import { getArtifact, listArtifacts, type ArtifactDoc, type ArtifactEntry } from
 import { buildArtifactSrcdoc, isArtifactName } from '../utils/artifactDoc';
 import { useIsMobileUI } from '../mobileUIContext';
 import { ArtifactPublish } from './ArtifactPublish';
+import { McpAppsSection } from './McpAppsSection';
 
 // E7-ART viewer (out/e7-art-design.md; security-lead ledger 488). A pane's HTML artifacts, listed by name, one
 // rendered at a time. The artifact's html goes ONLY into the iframe srcdoc (ART-4): names are text nodes, and
 // nothing here uses innerHTML or dangerouslySetInnerHTML.
+// MCP-APPS (T3-REST G6): the panel's second view lists the connected MCP servers' apps (McpAppsSection). An app
+// renders in its own frame type (McpAppFrame, sandbox="allow-scripts"), never in the artifact frame below, which
+// stays sandbox="" (claims row CW-CL-4a).
 
 export function ArtifactPanel({
   paneId,
@@ -26,10 +30,14 @@ export function ArtifactPanel({
   const [selected, setSelected] = useState<string | null>(isArtifactName(name) ? name : null);
   const [doc, setDoc] = useState<ArtifactDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'artifacts' | 'apps'>('artifacts');
 
   // A new request from outside (artifact_open) selects that artifact; an invalid one is ignored.
   useEffect(() => {
-    if (isArtifactName(name)) setSelected(name);
+    if (isArtifactName(name)) {
+      setSelected(name);
+      setTab('artifacts');
+    }
   }, [name, requestSeq]);
 
   useEffect(() => {
@@ -70,12 +78,22 @@ export function ArtifactPanel({
       className={`flex h-full min-h-0 flex-col bg-[#1a1a1a] text-[12px] text-[#d0d0d0]${mobile ? ' max-w-full overflow-hidden text-[14px]' : ''}`}
     >
       <div className="flex items-center justify-between border-b border-[#333] px-2 py-1">
-        <span className="truncate">
-          <span className="font-bold">Artifacts</span>
-          {selected && <span className="ml-2 text-[#808080]">{selected}</span>}
+        <span className="flex min-w-0 items-center gap-2 truncate">
+          {(['artifacts', 'apps'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={tab === t}
+              onClick={() => setTab(t)}
+              className={`${tab === t ? 'font-bold text-white' : 'text-[#888] hover:text-white'}${mobile ? ' min-h-[44px]' : ''}`}
+            >
+              {t === 'artifacts' ? 'Artifacts' : 'MCP apps'}
+            </button>
+          ))}
+          {tab === 'artifacts' && selected && <span className="truncate text-[#808080]">{selected}</span>}
         </span>
         {/* CW-N1: publish the selected artifact by link; outside the truncated title so the popover is not clipped. */}
-        {selected && doc && <ArtifactPublish paneId={paneId} name={selected} />}
+        {tab === 'artifacts' && selected && doc && <ArtifactPublish paneId={paneId} name={selected} />}
         <button
           type="button"
           title="Close artifacts"
@@ -86,12 +104,14 @@ export function ArtifactPanel({
           {'×'}
         </button>
       </div>
-      {error && (
+      {tab === 'apps' && <McpAppsSection />}
+      {tab === 'artifacts' && error && (
         <div role="alert" className="bg-[#3a1f00] px-2 py-1 text-[#ffd7af]">
           {error}
         </div>
       )}
       {/* T3-7: on a phone the list stacks above the frame, so the artifact gets the full width. */}
+      {tab === 'artifacts' && (
       <div data-testid="artifact-body" className={`flex min-h-0 flex-1${mobile ? ' flex-col' : ''}`}>
         <ul
           className={
@@ -132,6 +152,7 @@ export function ArtifactPanel({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

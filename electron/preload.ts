@@ -2,6 +2,7 @@ import type { FaceTimeAPI } from '../src/types/facetime'
 import type { RemoteSetupAPI } from '../src/types/remoteSetup'
 import type { UsageHistoryAPI } from '../src/types/usageHistory'
 import { contextBridge, ipcRenderer } from 'electron'
+import { makeLanApi, type LanAPI } from './lanApi'
 
 /**
  * Preload script — exposes a safe API to the renderer process
@@ -29,10 +30,14 @@ export interface WorkspaceInfo {
 
 export interface ElectronAPI {
   facetime: FaceTimeAPI
+  /** LAN-DOOR (design 147): pair with a lan door, dial a learned route by id, frames on numbered channels. */
+  lan: LanAPI
   /** G1b: the panes that need the user now (main shows native notifications); onFocus: a notification was clicked. */
   needsYou: {
-    update: (panes: { id: string; title: string; reason: string }[]) => Promise<void>
+    update: (panes: { id: string; title: string; reason: string; requestId?: string; kind?: string }[]) => Promise<void>
     onFocus: (cb: (paneId: string) => void) => () => void
+    /** DESKTOP-NOTIFY: an Approve/Deny button on a notification (macOS). */
+    onDecide?: (cb: (d: { paneId: string; requestId: string; decision: 'yes' | 'no' }) => void) => () => void
   }
   /** Set up remote access (E33): drives the bundled `rysh setup`; credentials go to main once, on hold. */
   remoteSetup: RemoteSetupAPI
@@ -91,7 +96,7 @@ export interface ElectronAPI {
 
   // Web pane management
   webPane: {
-    create: (paneId: string, url: string, profile: string, bounds?: { x: number; y: number; width: number; height: number }, opts?: { meeting?: boolean }) => Promise<{ success: boolean }>
+    create: (paneId: string, url: string, profile: string, bounds?: { x: number; y: number; width: number; height: number }, opts?: { meeting?: boolean; remote?: string }) => Promise<{ success: boolean }>
     destroy: (paneId: string) => Promise<{ success: boolean }>
     detach: (paneId: string) => Promise<{ success: boolean }>
     syncAlive: (keepIds: string[]) => Promise<{ success: boolean }>
@@ -134,7 +139,18 @@ const api: ElectronAPI = {
       ipcRenderer.on('needs-you:focus', h)
       return () => ipcRenderer.removeListener('needs-you:focus', h)
     },
+    onDecide: (cb) => {
+      const h = (_e: unknown, d: unknown) => {
+        const o = d as { paneId?: unknown; requestId?: unknown; decision?: unknown } | null
+        if (o && typeof o.paneId === 'string' && typeof o.requestId === 'string' && (o.decision === 'yes' || o.decision === 'no')) {
+          cb({ paneId: o.paneId, requestId: o.requestId, decision: o.decision })
+        }
+      }
+      ipcRenderer.on('needs-you:decide', h)
+      return () => ipcRenderer.removeListener('needs-you:decide', h)
+    },
   },
+  lan: makeLanApi(ipcRenderer),
   facetime: {
     doctor: () => ipcRenderer.invoke('facetime-doctor'),
     contacts: (search, offset = 0) => ipcRenderer.invoke('facetime-contacts', search, offset),

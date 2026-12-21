@@ -1,5 +1,6 @@
 import { useStore } from '../store';
 import { sendCommand } from './commands';
+import { remoteFetchBlocked } from './lanRest';
 
 /**
  * Unified shell tab-completion client (web_electron_roadmap W7).
@@ -58,6 +59,8 @@ export function resolveCompletionResult(data: {
 
 /** True when tab-completion can be served in the current runtime. */
 export function completionAvailable(): boolean {
+  // DESKTOP-REMOTE c2 (DR-5): the shell pid is a remote one; this Mac's $PATH and /proc do not apply.
+  if (remoteFetchBlocked()) return false;
   if (window.electronAPI?.completion) return true;
   const s = useStore.getState();
   // Web mode: needs the live socket; the capability is advertised by /api/env
@@ -67,6 +70,7 @@ export function completionAvailable(): boolean {
 
 /** Fetch candidates for the token under the cursor (Electron or web). */
 export async function getCompletions(opts: CompletionOpts): Promise<CompletionCandidate[]> {
+  if (remoteFetchBlocked()) return [];
   // Electron path stays primary when present.
   const api = window.electronAPI?.completion;
   if (api) {

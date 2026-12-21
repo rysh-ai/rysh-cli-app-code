@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useStore, findPane } from '../store';
 import { sendCommand } from '../utils/commands';
 import { voice } from '../utils/voice';
+import { canSpeak, lastAnswer, speak } from '../utils/readBack';
 import { getCompletions, completionAvailable } from '../utils/completion';
 import type { InputMode } from '../types';
 import { useIsMobileUI } from '../mobileUIContext';
@@ -654,6 +655,25 @@ export const PaneInput = React.memo(function PaneInput({
           }`}
         >
           {voiceState === 'recording' ? '●' : voiceState === 'transcribing' ? '⋯' : '\u{1f3a4}'}
+        </button>
+      )}
+      {voiceEnabled && isActive && canSpeak() && (
+        <button
+          aria-label="Read back the last answer"
+          title="Read back the last answer"
+          onMouseDown={(e) => {
+            // Same as the mic: keep focus in the input.
+            e.preventDefault();
+            const p = findPane(useStore.getState().snapshot, paneId);
+            if (p && !speak(lastAnswer(p))) {
+              // Only online voices here: reading would send the pane text out.
+              useStore.getState().setVoiceState('error');
+              useStore.getState().setVoiceError('voice: read back needs an on-device voice; this browser has none');
+            }
+          }}
+          className="ml-1 shrink-0 w-6 h-6 rounded flex items-center justify-center text-[13px] select-none cursor-pointer text-[#808080] hover:text-[#bbb] hover:bg-[#2a2a2a]"
+        >
+          {'\u{1f50a}'}
         </button>
       )}
       </div>

@@ -44,3 +44,13 @@ export function updateLocation(execPath: string, platform: NodeJS.Platform): Upd
     return { kind: 'needs-admin', folder }
   }
 }
+
+/**
+ * WIN-DESK (12-08): whether this build may run electron-updater at all. Never in
+ * dev, and never on Windows: the WD beta is unsigned (electron-builder.yml win:
+ * signAndEditExecutable false) and U-3 allows no auto-update for unsigned
+ * artifacts. Unpublished latest.yml is not a guard; this is.
+ */
+export function updaterAllowed(platform: NodeJS.Platform, isDev: boolean): boolean {
+  return !isDev && platform !== 'win32'
+}

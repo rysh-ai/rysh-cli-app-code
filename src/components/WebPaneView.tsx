@@ -9,8 +9,10 @@ import {
   buttonName,
   isForwardableKey,
   isMuxChord,
+  isPasteChord,
   modifiersOf,
   pointerAt,
+  textParts,
 } from '../utils/webPaneInput';
 
 interface Props {
@@ -60,6 +62,9 @@ export const WebPaneView = React.memo(function WebPaneView({ paneId, meeting }: 
   const chatOpen = useStore((s) => s.webChatOpen[paneId] !== false) && !isMeeting;
   const setWebChatOpen = useStore((s) => s.setWebChatOpen);
   const isElectron = !!window.electronAPI;
+  // DESKTOP-REMOTE c3: on a remote session the pane is created as remote, naming the route id; main then applies
+  // the remote rules (R-1) and the route's own partition (R-3).
+  const remoteId = useStore((s) => s.remoteRoute?.id ?? null);
 
   // Editable URL-bar text. The bar must NOT be a controlled input bound directly
   // to status.url (with a no-op onChange) — that reverts every keystroke and made
@@ -130,17 +135,21 @@ export const WebPaneView = React.memo(function WebPaneView({ paneId, meeting }: 
   useEffect(() => {
     if (!isElectron || !webProfile) return;
     const url = webUrl || 'about:blank';
-    if (createdProfileRef.current !== webProfile) {
+    // The key covers the remote route too: moving between this Mac and a remote session re-creates the pane.
+    const key = `${remoteId ?? ''}|${webProfile}`;
+    if (createdProfileRef.current !== key) {
       // First create, or the bound profile changed: (re)create against this
       // profile's partition. The manager reattaches the live view when the
       // profile is unchanged and destroys+recreates when it differs.
-      createdProfileRef.current = webProfile;
-      if (isMeeting) window.electronAPI!.webPane.create(paneId, url, webProfile, undefined, { meeting: true });
+      createdProfileRef.current = key;
+      const remote = remoteId ? { remote: remoteId } : null;
+      if (isMeeting) window.electronAPI!.webPane.create(paneId, url, webProfile, undefined, { meeting: true, ...remote });
+      else if (remote) window.electronAPI!.webPane.create(paneId, url, webProfile, undefined, remote);
       else window.electronAPI!.webPane.create(paneId, url, webProfile);
     } else {
       window.electronAPI!.webPane.navigate(paneId, url);
     }
-  }, [isElectron, paneId, webUrl, webProfile, isMeeting]);
+  }, [isElectron, paneId, webUrl, webProfile, isMeeting, remoteId]);
 
   const handleNavigate = useCallback((url: string) => {
     if (!isElectron) return;
@@ -326,7 +335,11 @@ function ServerWebPaneView({
   const mine = controller !== undefined && controller.startsWith('user:') && myControl === controller;
   const otherHolds = controller !== undefined && controller !== 'agent' && !mine;
   const canDrive = !lockAware || mine;
+  // Design 120 S3: text (a paste, a phone keyboard) goes as kind=text, which
+  // only a lock-aware server takes, and only from the lock holder.
+  const canType = lockAware && mine;
   const watchers = frame?.watchers || [];
+  const [typeText, setTypeText] = useState('');
 
   const [urlText, setUrlText] = useState('');
   const urlFocusedRef = useRef(false);
@@ -421,12 +434,36 @@ function ServerWebPaneView({
     [sendPointer]
   );
 
+  const sendText = useCallback(
+    (text: string) => {
+      if (!canType) return;
+      for (const part of textParts(text)) {
+        sendCommand('webpane_input', { pane_id: paneId, kind: 'text', text: part });
+      }
+    },
+    [paneId, canType]
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLImageElement>) => {
+      if (!canType) return;
+      const text = e.clipboardData.getData('text/plain');
+      if (!text) return;
+      e.preventDefault();
+      sendText(text);
+    },
+    [canType, sendText]
+  );
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLImageElement>) => {
       // The multiplexer chords stay with the multiplexer — a surface that
       // swallows the whole keyboard has no way back out (mirrors PaneBox's
       // treatment of an interactive PTY).
       if (isMuxChord(e)) return;
+      // Paste is left to the browser: its paste event carries the clipboard
+      // text, sent as kind=text by handlePaste.
+      if (canType && isPasteChord(e)) return;
       if (!isForwardableKey(e.key) || !canDrive) return;
       e.preventDefault();
       e.stopPropagation();
@@ -437,7 +474,7 @@ function ServerWebPaneView({
         modifiers: modifiersOf(e),
       });
     },
-    [paneId, canDrive]
+    [paneId, canDrive, canType]
   );
 
   useEffect(() => {
@@ -566,11 +603,42 @@ function ServerWebPaneView({
             onContextMenu={handleContextMenu}
             onMouseMove={handleMouseMove}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
           />
         ) : (
           <div className="p-5 text-[13px] text-[#666]">starting server-side browser…</div>
         )}
       </div>
+
+      {/* Type box (design 120 S3): a phone keyboard or an IME cannot type into
+          the frame image, so text is typed here and sent as kind=text. */}
+      {canType && showsFrame && (
+        <div className="flex items-center gap-1 px-2 py-1 border-t border-[#333] bg-[#1a1a1a]">
+          <input
+            type="text"
+            aria-label="Type to the page"
+            className="flex-1 min-w-0 bg-[#101010] text-[#d0d0d0] text-[12px] px-1 rounded outline-none"
+            placeholder="Type to the page (sent at the caret)"
+            value={typeText}
+            onChange={(e) => setTypeText(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (typeText) sendText(typeText);
+                setTypeText('');
+              }
+            }}
+          />
+          <button
+            aria-label="Press Enter"
+            title="Press Enter on the page"
+            onClick={() => sendCommand('webpane_input', { pane_id: paneId, kind: 'key', key: 'Enter', modifiers: [] })}
+          >
+            &#9166;
+          </button>
+        </div>
+      )}
 
       {/* Title bar */}
       {frame?.title && (

@@ -1,4 +1,5 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { readdir } from 'fs/promises'
 import { join } from 'path'
 import type { ConnectTarget } from '../src/utils/connectLink'
 import { privateMode } from './privatePath'
@@ -139,14 +140,37 @@ function ownRegular(path: string): { mtimeMs: number } | null {
 
 /** findConnectFile returns the newest *.ryshconnect in `dirs` (not recursive) at most 30 minutes old, else null. */
 export function findConnectFile(dirs: readonly string[], now: number): string | null {
-  let best: { path: string; mtimeMs: number } | null = null
+  const listed: { dir: string; names: string[] }[] = []
   for (const dir of dirs) {
-    let names: string[]
     try {
-      names = readdirSync(dir)
+      listed.push({ dir, names: readdirSync(dir) })
     } catch {
       continue
     }
+  }
+  return newestConnectFile(listed, now)
+}
+
+/**
+ * findConnectFile without a sync listing (DESKTOP-FIRST-RUN): on a new install
+ * macOS holds the first listing of ~/Downloads or ~/Desktop on a privacy
+ * prompt, and the app's main thread must not wait on that.
+ */
+export async function findConnectFileAsync(dirs: readonly string[], now: number): Promise<string | null> {
+  const listed: { dir: string; names: string[] }[] = []
+  for (const dir of dirs) {
+    try {
+      listed.push({ dir, names: await readdir(dir) })
+    } catch {
+      continue
+    }
+  }
+  return newestConnectFile(listed, now)
+}
+
+function newestConnectFile(listed: readonly { dir: string; names: string[] }[], now: number): string | null {
+  let best: { path: string; mtimeMs: number } | null = null
+  for (const { dir, names } of listed) {
     for (const name of names) {
       if (!name.toLowerCase().endsWith(CONNECT_FILE_EXT)) continue
       const path = join(dir, name)
@@ -237,7 +261,7 @@ export async function claimConnectFile(path: string, deps: ClaimDeps): Promise<C
 
 /** pickUpConnectFile: the first-launch pickup. `skip` holds files already answered in this run. */
 export async function pickUpConnectFile(opts: ClaimDeps & { dirs: readonly string[]; skip?: ReadonlySet<string> }): Promise<ConnectFileOutcome> {
-  const path = findConnectFile(opts.dirs, opts.now)
+  const path = await findConnectFileAsync(opts.dirs, opts.now)
   if (!path || opts.skip?.has(path)) return { kind: 'none' }
   return claimConnectFile(path, opts)
 }

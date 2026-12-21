@@ -1,8 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell, session } from 'electron'
 import { join, basename } from 'path'
 import { is } from '@electron-toolkit/utils'
 import { SidecarManager, resolveSidecarBinaryPath } from './sidecar'
+import { loginEnvOnce } from './loginEnv'
 import { installControlSecretHeader } from './controlSecret'
+import { installLanPinVerify, LanPins } from './lanPin'
+import { LanDoor } from './lanDoor'
+import { LAN_LEAVE, lanTrusted, registerLanBridge } from './lanBridge'
+import { REMOTE_ACTION_REFUSED, RemoteSessions, remoteTitle, type RemoteAction } from './remoteSession'
+import { lanUpgrade } from './lanWs'
 import { installSubframeBelt } from './artifactBelt'
 import { registerArtifactHandlers } from './artifactFetch'
 import { registerFaceTimeHandlers } from './facetime'
@@ -30,10 +36,11 @@ import {
 } from './instanceManager'
 import { planLinkLaunch, readLinkInbox, writeLinkInbox } from './linkLaunch'
 import { checkConnectResult, confirmConnectServer, connectLinksInArgv, parseConnectLink, runConnect, type ConnectTarget } from './companyConnect'
-import { claimConnectFile, connectFileDirs, findConnectFile, isFirstLaunchForPickup, markPickupDone, pickUpConnectFile, type ConnectFileOutcome } from './connectFile'
+import { claimConnectFile, connectFileDirs, findConnectFileAsync, isFirstLaunchForPickup, markPickupDone, pickUpConnectFile, type ConnectFileOutcome } from './connectFile'
 import { openSandboxDesktop, sandboxDesktopLinksInArgv, sandboxesEnabled } from './sandboxDesktop'
 import { isSandboxDesktopLinkArg } from '../src/utils/sandboxDesktopLink'
 import { defaultWorkspacePath, ensureDefaultWorkspace, planBoot } from './defaultWorkspace'
+import { updaterAllowed } from './updateLocation'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -82,6 +89,34 @@ let workspaceManager: WorkspaceManager | null = null
 // stop→start cycles on the same session (which would race two daemons on one
 // NATS server — the exact failure killStaleSidecars exists to prevent).
 let restartingDaemon = false
+// DESKTOP-REMOTE c4 (design 147; security-lead-rysh-code 17094): the remote session each app window shows, from the
+// lan bridge (lan:active, door record only). Restart, Detach and company connect act on THIS Mac's daemon, so they
+// check it first; the window title says which machine is driven.
+const remoteSessions = new RemoteSessions()
+let lanBridge: { closeAll(): void } | null = null
+// L-5: retitle the window whose remote session changed (back to its own title on null).
+remoteSessions.onChange((windowId, route) => {
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === windowId)
+  if (!win) return
+  const own = instance.label ? `Rysh — ${instance.label}` : win.webContents.getTitle()
+  win.setTitle(remoteTitle(instance.label, route) ?? own)
+})
+
+/** L-2 / L-8: the refusal when the main window shows a remote session, else null. */
+function refusedOnRemote(action: RemoteAction): { success: false; error: string } | null {
+  if (!mainWindow || mainWindow.isDestroyed()) return null
+  return remoteSessions.get(mainWindow.webContents.id) ? { success: false, error: REMOTE_ACTION_REFUSED[action] } : null
+}
+
+/** L-3 / L-7: leave the remote session the main window shows (back to this Mac). True when there was one. */
+function leaveRemote(): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const id = mainWindow.webContents.id
+  if (!remoteSessions.get(id)) return false
+  remoteSessions.set(id, null)
+  mainWindow.webContents.send(LAN_LEAVE)
+  return true
+}
 
 // Company Connect (design 037). Links can arrive before the window exists —
 // macOS fires open-url for a cold launch, Linux passes the URL in argv — so
@@ -167,6 +202,9 @@ async function handleConnectTarget(target: ConnectTarget): Promise<{ success: bo
     sendConnectStatus('error', refused)
     return { success: false, error: refused }
   }
+  // DESKTOP-REMOTE c4 C4-1 (security-lead-rysh-code 17100): a link or file from outside the app is the user's act
+  // for THIS Mac; leave a remote session before claiming, so the company joins this Mac's daemon in plain view.
+  leaveRemote()
   sendConnectStatus('claiming', `Connecting to ${target.server}…`)
   try {
     const result = await runConnect(resolveSidecarBinaryPath(), target)
@@ -271,14 +309,19 @@ function createWindow(): BrowserWindow {
   // On secondary instances, brand the title so multiple windows are
   // distinguishable. The renderer sets document.title, so re-assert ours
   // whenever it does (preventDefault stops the renderer's title from winning).
-  if (instance.label) {
-    const instanceTitle = `Rysh — ${instance.label}`
-    win.setTitle(instanceTitle)
-    win.on('page-title-updated', (e) => {
-      e.preventDefault()
-      win.setTitle(instanceTitle)
-    })
-  }
+  //
+  // DESKTOP-REMOTE c4 L-5: on a remote session the title is "<session> on <host>" (remoteTitle), re-asserted the
+  // same way; LC-2: a reload, crash or navigation of this window drops its remote record.
+  const instanceTitle = instance.label ? `Rysh — ${instance.label}` : null
+  if (instanceTitle) win.setTitle(instanceTitle)
+  const windowId = win.webContents.id
+  win.on('page-title-updated', (e) => {
+    const title = remoteTitle(instance.label, remoteSessions.get(windowId)) ?? instanceTitle
+    if (!title) return
+    e.preventDefault()
+    win.setTitle(title)
+  })
+  remoteSessions.watch(win.webContents)
 
   // ⌘`/Ctrl+` (and the equivalent ⌘\/Ctrl+\) cycle focus to the NEXT instance,
   // the ⇧ variants to the PREVIOUS — mirroring macOS's own ⌘`-cycles-windows,
@@ -338,7 +381,7 @@ function createWindow(): BrowserWindow {
     ? process.env['ELECTRON_RENDERER_URL']
     : pathToFileURL(join(__dirname, '../renderer/index.html')).href
   registerFaceTimeHandlers(win, rendererURL, resolveSidecarBinaryPath)
-  registerNeedsYouNotify(win, rendererURL, { ipc: ipcMain, Notification })
+  registerNeedsYouNotify(win, rendererURL, { ipc: ipcMain, Notification, powerMonitor })
   registerRemoteSetupHandlers(win, rendererURL, new CliRemoteSetupRunner(resolveSidecarBinaryPath, () => workspaceManager?.getCurrent()?.path ?? null))
   registerUsageHistoryHandlers(win, rendererURL, new CliUsageHistoryRunner(resolveSidecarBinaryPath, () => workspaceManager?.getCurrent()?.path ?? null))
   registerMeetingReportHandler(win, rendererURL)
@@ -533,6 +576,8 @@ async function openWorkspaceWithPicker(
     sessionName = proposed
   }
 
+  // L-7: the user chose a workspace of this Mac; leave a remote session first.
+  leaveRemote()
   return openWorkspace(root, sessionName)
 }
 
@@ -551,6 +596,8 @@ async function closeWorkspace(): Promise<{ success: boolean; error?: string }> {
   if (!workspaceManager || !sidecarManager || !webPaneManager || !mainWindow) {
     return { success: false, error: 'App not fully initialized' }
   }
+  // L-7: closing this Mac's workspace is a choice for this Mac; leave a remote session first.
+  leaveRemote()
 
   // Nothing to close — already on the empty screen.
   if (!workspaceManager.getCurrent()) {
@@ -676,6 +723,9 @@ async function restartDaemon(): Promise<{ success: boolean; error?: string }> {
   if (restartingDaemon) {
     return { success: false, error: 'A daemon restart is already in progress' }
   }
+  // L-2: on a remote session this would restart THIS Mac's daemon, not the one the user drives.
+  const refused = refusedOnRemote('restart')
+  if (refused) return refused
   restartingDaemon = true
 
   const session = sidecarManager.getSessionName()
@@ -720,6 +770,9 @@ function detachSession(): { success: boolean; error?: string } {
   if (!sidecarManager || !webPaneManager || !workspaceManager || !mainWindow) {
     return { success: false, error: 'App not fully initialized' }
   }
+  // L-3: on a remote session Detach leaves the remote session only (back to this Mac); this Mac's daemon, workspace
+  // and DaemonRegistry are untouched.
+  if (leaveRemote()) return { success: true }
   const session = sidecarManager.getSessionName()
   const pid = sidecarManager.detach() // leaves the daemon running, drops our handle
   if (pid <= 0) {
@@ -765,6 +818,10 @@ app.whenReady().then(async () => {
     `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ` +
     `(KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`
 
+  // The user's login shell + PATH for the daemon (loginEnv.ts): started now so
+  // it runs while the window comes up; the first daemon start awaits it.
+  if (app.isPackaged) void loginEnvOnce()
+
   // Initialize managers
   windowStateManager = new WindowStateManager()
   sidecarManager = new SidecarManager(instance.id)
@@ -780,10 +837,7 @@ app.whenReady().then(async () => {
   // S2.4: on first launch a fresh connect file counts as a pending link, so the company opens straight
   // away instead of after a detour through the default workspace.
   const pickupMarker = join(app.getPath('userData'), 'connect-file-pickup.done')
-  const firstLaunchFile =
-    instance.isPrimary && isFirstLaunchForPickup(pickupMarker, recentAtStart)
-      ? findConnectFile(connectFileDirs(app.getPath('home')), Date.now())
-      : null
+  const pickupFirstLaunch = instance.isPrimary && isFirstLaunchForPickup(pickupMarker, recentAtStart)
 
   // Grant microphone (getUserMedia) access to our own renderer for voice
   // prompting, but only to the main window — not to web-pane BrowserViews that
@@ -823,78 +877,41 @@ app.whenReady().then(async () => {
     return w && !w.isDestroyed() ? w.webContents.id : null
   })
 
-  // Boot policy: if THIS instance's profile previously had a workspace open
-  // (and it wasn't explicitly closed), reopen it now — same workspace, same
-  // session — adopting a daemon a Detach left running when one is alive.
-  // Otherwise the instance starts with NO daemon on the welcome screen, with ONE
-  // exception (E-90, founder ruling R8): a true first run — no last workspace and
-  // no recents, primary instance, no connect link pending — creates and opens
-  // the default workspace (~/rysh-workspace, or $RYSH_DEFAULT_WORKSPACE) so a
-  // pane works with no CLI and no dialog. planBoot() holds the decision. The
-  // renderer pulls the resulting state (workspace.getCurrent + getPort) when it
-  // loads, so no notify is needed here.
-  const lastWs = workspaceManager.getLast()
-  const bootPlan = planBoot({
-    hasLast: lastWs != null,
-    lastValid: lastWs != null && workspaceManager.validateWorkspace(lastWs.path),
-    recentCount: workspaceManager.getRecent().length,
-    isPrimary: instance.isPrimary,
-    pendingConnectLinks: pendingConnectLinks.length + (firstLaunchFile ? 1 : 0),
-  })
-  if (lastWs && bootPlan.kind === 'reopen-last') {
-    try {
-      // Session preference: the one recorded with the workspace; else the
-      // workspace's most-recently-used app session (legacy entries predate the
-      // recording — don't cold-start a brand-new session next to the user's
-      // real one); else the folder name for a first-ever open.
-      let session = lastWs.lastSession?.trim() || ''
-      if (!session) {
-        // Any session in the workspace, whichever front-end created it — the
-        // app opens command-line sessions too. Still prefer an existing one
-        // over inventing a new name: cold-starting "myproject" next to the
-        // user's real session is the outcome to avoid.
-        session = listSessions(lastWs.path)[0]?.name || basename(lastWs.path)
-      }
-      const adopted = await adoptOrStart(sidecarManager, session, lastWs.path)
-      workspaceManager.setCurrent(lastWs.path)
-      workspaceManager.addRecent(lastWs.path, session)
-      console.log(
-        `[main] Reopened last workspace ${lastWs.path} (session "${session}") — ` +
-          `${adopted ? 'adopted daemon' : 'cold-started'} on port ${sidecarManager.getPort()}`
-      )
-    } catch (err) {
-      console.error('[main] Failed to reopen the last workspace:', err)
-      // Fall through to the empty screen; the user can open it manually.
-    }
-  } else if (bootPlan.kind === 'auto-create-default') {
-    const target = defaultWorkspacePath(process.env, app.getPath('home'))
-    const ws = ensureDefaultWorkspace(target, (dir) => workspaceManager!.validateWorkspace(dir))
-    if (ws.kind === 'unusable') {
-      console.warn(
-        `[main] First run: not using default workspace ${ws.path}: ${ws.reason} — starting on the empty screen (no daemon)`
-      )
-    } else {
-      // The folder name, exactly as an ordinary first open of a folder would.
-      const session = basename(ws.path)
-      try {
-        const adopted = await adoptOrStart(sidecarManager, session, ws.path)
-        workspaceManager.setCurrent(ws.path)
-        workspaceManager.addRecent(ws.path, session)
-        console.log(
-          `[main] First run: ${ws.kind === 'created' ? 'created' : 'opened existing'} default workspace ` +
-            `${ws.path} (session "${session}") — ${adopted ? 'adopted daemon' : 'cold-started'} on port ${sidecarManager.getPort()}`
-        )
-      } catch (err) {
-        console.error(`[main] First run: failed to open default workspace ${ws.path} — starting on the empty screen:`, err)
-      }
-    }
-  } else {
-    const why = bootPlan.kind === 'welcome' ? ` (${bootPlan.reason})` : ''
-    console.log(`[main] No previous workspace — starting on the empty screen (no daemon)${why}`)
-  }
+  // T3-4 LAN (design 119 S2 R-5): a rysh lan door's self-signed certificate is taken only on the SHA-256
+  // pinned from a pairing link made on its host; every other host keeps Chromium's own check, and nothing is
+  // trusted on first use. Web panes use their own partitions and keep Chromium's check.
+  const lanPins = new LanPins(join(app.getPath('userData'), 'lan-pins.json'))
+  installLanPinVerify(session.defaultSession, lanPins)
 
-  // Create the main window
+  // LAN-DOOR (design 147): the main-process lan door. The renderer reaches it only through the lan bridge, from the
+  // main frame of an app window on the app's own renderer (lanTrusted), and names a learned route id only; the token
+  // stays here (safeStorage). Registered once: ipcMain handlers are app-wide, not per window.
+  const lanRendererURL = is.dev && process.env['ELECTRON_RENDERER_URL']
+    ? process.env['ELECTRON_RENDERER_URL']
+    : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+  lanBridge = registerLanBridge(
+    ipcMain,
+    new LanDoor({ file: join(app.getPath('userData'), 'lan-door.json'), pins: lanPins, safeStorage, upgrade: lanUpgrade() }),
+    {
+      trusted: lanTrusted(lanRendererURL, (wc) => BrowserWindow.fromWebContents(wc as Electron.WebContents)),
+      // DESKTOP-REMOTE c3: Forget also closes the route's web panes and clears its partitions.
+      onForget: (id) => {
+        remoteSessions.forgetRoute(id)
+        void webPaneManager?.forgetRemote(id)
+      },
+      // L-1: the route a window shows, from the door record.
+      onActive: (windowId, route) => remoteSessions.set(windowId, route),
+    },
+  )
+
+  // Create the main window FIRST (DESKTOP-FIRST-RUN, founder 2026-12-19: "the
+  // opening was very slow"): the boot below — a first-launch folder scan that
+  // macOS may hold on a privacy prompt, then the daemon start and its health
+  // wait — used to run before any window existed, so a first launch showed
+  // nothing for all of it. The renderer shows "starting" until get-workspace
+  // answers, which waits for the boot.
   mainWindow = createWindow()
+  let booted: Promise<void> = Promise.resolve()
 
   // Initialize web pane manager (needs the main window)
   webPaneManager = new WebPaneManager(mainWindow)
@@ -902,8 +919,8 @@ app.whenReady().then(async () => {
   // Register IPC handlers (including workspace handlers)
   registerIpcHandlers(sidecarManager, webPaneManager, workspaceManager, {
     onOpenWorkspace: () => showOpenWorkspaceDialog(),
-    onConnectCompany: (link: string) => handleConnectLink(link),
-    onConnectCompanyFile: () => chooseConnectFile(),
+    onConnectCompany: async (link: string) => refusedOnRemote('company') ?? handleConnectLink(link),
+    onConnectCompanyFile: async () => refusedOnRemote('company') ?? chooseConnectFile(),
     onSelectWorkspace: async (path: string) => {
       // An empty path is the "Close Workspace" signal.
       if (!path) return closeWorkspace()
@@ -912,6 +929,7 @@ app.whenReady().then(async () => {
     onReloadApp: () => reloadApp(),
     onRestartDaemon: () => restartDaemon(),
     onDetachSession: () => detachSession(),
+    whenBooted: () => booted,
   })
 
   // Set up native menus with workspace support
@@ -939,6 +957,101 @@ app.whenReady().then(async () => {
   })
   menuManager.setup()
 
+  // The managers as narrowed here; the closure below would see the nullable module lets.
+  const wsm = workspaceManager
+  const scm = sidecarManager
+  const bootOpen = async (): Promise<void> => {
+    // S2.4: on first launch a fresh connect file counts as a pending link, so the company opens straight
+    // away instead of after a detour through the default workspace. Async: macOS may hold the first
+    // listing of ~/Downloads or ~/Desktop on a privacy prompt, which now shows over the window.
+    const firstLaunchFile = pickupFirstLaunch
+      ? await findConnectFileAsync(connectFileDirs(app.getPath('home')), Date.now())
+      : null
+
+    // Boot policy: if THIS instance's profile previously had a workspace open
+    // (and it wasn't explicitly closed), reopen it now — same workspace, same
+    // session — adopting a daemon a Detach left running when one is alive.
+    // Otherwise the instance starts with NO daemon on the welcome screen, with ONE
+    // exception (E-90, founder ruling R8): a true first run — no last workspace and
+    // no recents, primary instance, no connect link pending — creates and opens
+    // the default workspace (~/rysh-workspace, or $RYSH_DEFAULT_WORKSPACE) so a
+    // pane works with no CLI and no dialog. planBoot() holds the decision. The
+    // window already exists, so the result is sent below (workspace-changed), and
+    // get-workspace waits for this boot.
+    const lastWs = wsm.getLast()
+    const bootPlan = planBoot({
+      hasLast: lastWs != null,
+      lastValid: lastWs != null && wsm.validateWorkspace(lastWs.path),
+      recentCount: wsm.getRecent().length,
+      isPrimary: instance.isPrimary,
+      pendingConnectLinks: pendingConnectLinks.length + (firstLaunchFile ? 1 : 0),
+    })
+    if (lastWs && bootPlan.kind === 'reopen-last') {
+      try {
+        // Session preference: the one recorded with the workspace; else the
+        // workspace's most-recently-used app session (legacy entries predate the
+        // recording — don't cold-start a brand-new session next to the user's
+        // real one); else the folder name for a first-ever open.
+        let session = lastWs.lastSession?.trim() || ''
+        if (!session) {
+          // Any session in the workspace, whichever front-end created it — the
+          // app opens command-line sessions too. Still prefer an existing one
+          // over inventing a new name: cold-starting "myproject" next to the
+          // user's real session is the outcome to avoid.
+          session = listSessions(lastWs.path)[0]?.name || basename(lastWs.path)
+        }
+        const adopted = await adoptOrStart(scm, session, lastWs.path)
+        wsm.setCurrent(lastWs.path)
+        wsm.addRecent(lastWs.path, session)
+        console.log(
+          `[main] Reopened last workspace ${lastWs.path} (session "${session}") — ` +
+            `${adopted ? 'adopted daemon' : 'cold-started'} on port ${scm.getPort()}`
+        )
+      } catch (err) {
+        console.error('[main] Failed to reopen the last workspace:', err)
+        // Fall through to the empty screen; the user can open it manually.
+      }
+    } else if (bootPlan.kind === 'auto-create-default') {
+      const target = defaultWorkspacePath(process.env, app.getPath('home'))
+      const ws = ensureDefaultWorkspace(target, (dir) => wsm.validateWorkspace(dir))
+      if (ws.kind === 'unusable') {
+        console.warn(
+          `[main] First run: not using default workspace ${ws.path}: ${ws.reason} — starting on the empty screen (no daemon)`
+        )
+      } else {
+        // The folder name, exactly as an ordinary first open of a folder would.
+        const session = basename(ws.path)
+        try {
+          const adopted = await adoptOrStart(scm, session, ws.path)
+          wsm.setCurrent(ws.path)
+          wsm.addRecent(ws.path, session)
+          console.log(
+            `[main] First run: ${ws.kind === 'created' ? 'created' : 'opened existing'} default workspace ` +
+              `${ws.path} (session "${session}") — ${adopted ? 'adopted daemon' : 'cold-started'} on port ${scm.getPort()}`
+          )
+        } catch (err) {
+          console.error(`[main] First run: failed to open default workspace ${ws.path} — starting on the empty screen:`, err)
+        }
+      }
+    } else {
+      const why = bootPlan.kind === 'welcome' ? ` (${bootPlan.reason})` : ''
+      console.log(`[main] No previous workspace — starting on the empty screen (no daemon)${why}`)
+    }
+
+    refreshMenus()
+    const current = wsm.getCurrent()
+    if (current && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workspace-changed', {
+        path: current.path,
+        name: current.name,
+        port: scm.getPort(),
+      })
+    }
+  }
+  booted = bootOpen().catch((err) => {
+    console.error('[main] Boot failed — starting on the empty screen:', err)
+  })
+
   // Company Connect (design 037): claim the rysh:// scheme so the dashboard's
   // "Connect the desktop app" button reaches this app, then serve any link
   // that arrived before the window existed. In development the registration
@@ -950,24 +1063,27 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.warn('[main] could not register the rysh:// scheme:', err)
   }
-  appReadyForConnect = true
-  void drainConnectLinks()
-  // S2.3 (plan v4 R4): on first launch the primary picks up a connect file downloaded from the company page
-  // in the last 30 minutes (Downloads, then Desktop), asks once, claims it, and deletes it only after a good
-  // claim. First launch only: macOS asks the user before an app lists those folders.
-  if (instance.isPrimary && isFirstLaunchForPickup(pickupMarker, recentAtStart)) {
-    markPickupDone(pickupMarker)
-    void pickUpConnectFile({
-      dirs: connectFileDirs(app.getPath('home')),
-      now: Date.now(),
-      ask: askConnectFile,
-      claim: (target) => handleConnectTarget(target),
-      skip: answeredConnectFiles,
-    }).then(reportConnectFile)
-  }
+  // Links and the connect file are served once the boot has opened (or not) its workspace, as before.
+  void booted.then(() => {
+    appReadyForConnect = true
+    void drainConnectLinks()
+    // S2.3 (plan v4 R4): on first launch the primary picks up a connect file downloaded from the company page
+    // in the last 30 minutes (Downloads, then Desktop), asks once, claims it, and deletes it only after a good
+    // claim. First launch only: macOS asks the user before an app lists those folders.
+    if (pickupFirstLaunch) {
+      markPickupDone(pickupMarker)
+      void pickUpConnectFile({
+        dirs: connectFileDirs(app.getPath('home')),
+        now: Date.now(),
+        ask: askConnectFile,
+        claim: (target) => handleConnectTarget(target),
+        skip: answeredConnectFiles,
+      }).then(reportConnectFile)
+    }
+  })
 
-  // Set up auto-updater (production only)
-  if (!is.dev) {
+  // Set up auto-updater (production only; never on the unsigned Windows beta, U-3)
+  if (updaterAllowed(process.platform, is.dev)) {
     autoUpdateManager = new AutoUpdateManager(mainWindow, app.getPath('logs'))
     autoUpdateManager.checkForUpdates()
   }
@@ -986,6 +1102,9 @@ app.whenReady().then(async () => {
 app.on('before-quit', async () => {
   // Persist window state
   windowStateManager?.save()
+
+  // DESKTOP-REMOTE c4 L-4: close every lan channel; nothing from a remote session is signalled.
+  if (lanBridge) lanBridge.closeAll()
 
   // Stop all web panes (UI-side BrowserViews; recreated from the snapshot on
   // reattach). Safe to drop on both Detach and Quit.

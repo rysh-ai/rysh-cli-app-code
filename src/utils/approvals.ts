@@ -79,3 +79,27 @@ export function openApproval(item: PendingApproval): void {
   store.setApprovalError(null);
   store.setMode('approval');
 }
+
+/** A plain yes/no approval: no choices to pick from, so a button outside the dialog may answer it. */
+export function isYesNoApproval(p: PendingApproval): boolean {
+  return !p.request.choices || p.request.choices.length === 0;
+}
+
+/**
+ * DESKTOP-NOTIFY (sprint 0.2.28): answer one held request from outside the
+ * dialog (a notification button), with the same approval_response the dialog
+ * sends. Only a yes/no request still in the inbox: one answered meanwhile, here
+ * or anywhere, is gone, so a second press answers nothing. Returns whether it
+ * answered. The dialog moves on only if it was showing this request.
+ */
+export function answerApproval(paneId: string, requestId: string, decision: 'yes' | 'no'): boolean {
+  const store = useStore.getState();
+  const held = store.approvalInbox.find((p) => p.pane_id === paneId && p.request.request_id === requestId);
+  if (!held || !isYesNoApproval(held) || (decision !== 'yes' && decision !== 'no')) return false;
+  sendCommand('approval_response', { pane_id: paneId, request_id: requestId, decision, reason: '' });
+  const inbox = removeFromInbox(store.approvalInbox, paneId, requestId);
+  const open = store.pendingApproval;
+  if (open && open.pane_id === paneId && open.request.request_id === requestId) showNext(inbox);
+  else store.setApprovalInbox(inbox);
+  return true;
+}

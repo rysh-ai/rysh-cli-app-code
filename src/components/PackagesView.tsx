@@ -5,7 +5,24 @@ import {
   searchPackages,
   uninstallPackage,
   type PackageRow,
+  type Trust,
 } from '../utils/packages';
+
+const TYPES = ['agent', 'loop', 'recipe', 'humanoid', 'mcp'];
+
+function trustLine(p: PackageRow): string {
+  if (p.trust === 'signed') return `signed by key ${p.signer}`;
+  if (p.trust === 'unsigned') return 'unsigned';
+  return 'signature checked at install';
+}
+
+// security-lead-rysh-code 15722 C-1: what the cli does, not reassurance. An unsigned package installs; only a
+// broken signature or a change of signer stops it. The verdict is the server's, on the archive being consented to.
+function consentVerdict(trust: Trust, signer?: string): string {
+  if (trust === 'signed') return `This version is signed by key ${signer}.`;
+  if (trust === 'unsigned') return 'This version is unsigned.';
+  return 'This version was not checked.';
+}
 
 /**
  * Skills catalog tab (SKL): browse the registry and install agents, loops,
@@ -13,7 +30,8 @@ import {
  * with it, Install asks the server, and when the package wants sensitive access
  * the server's consent text (from the verified archive) is shown before a
  * second, explicit "Install anyway". Descriptions come from the index and are
- * untrusted: rendered as text only.
+ * untrusted: rendered as text only. Each row shows the server's signature verdict on the installed bytes as text
+ * (SKILL-STORE); a Type filter narrows the loaded rows without a request.
  */
 export const PackagesView = React.memo(function PackagesView() {
   const controlEnabled = useStore((s) => s.controlEnabled);
@@ -21,9 +39,11 @@ export const PackagesView = React.memo(function PackagesView() {
   const [rows, setRows] = useState<PackageRow[] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
-  const [consent, setConsent] = useState<{ spec: string; text: string } | null>(null);
+  const [consent, setConsent] = useState<{ spec: string; text: string; trust: Trust; signer?: string } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'install' | 'uninstall'; target: string } | null>(null);
   const [notice, setNotice] = useState('');
+  const [type, setType] = useState('');
+  const shown = (rows || []).filter((p) => !type || p.type === type);
 
   const load = useCallback(async (q: string) => {
     try {
@@ -47,7 +67,7 @@ export const PackagesView = React.memo(function PackagesView() {
       try {
         const out = await installPackage(spec, yes);
         if (out.kind === 'consent') {
-          setConsent({ spec: out.spec, text: out.consent });
+          setConsent({ spec: out.spec, text: out.consent, trust: out.trust, signer: out.signer });
           return;
         }
         setConsent(null);
@@ -106,6 +126,19 @@ export const PackagesView = React.memo(function PackagesView() {
           placeholder="Search packages"
           className="flex-1 bg-[#1c1c1c] border border-[#444] rounded px-2 py-1 text-[#ddd]"
         />
+        <select
+          aria-label="Type"
+          value={type}
+          onChange={(e) => setType(e.target.value)}
+          className="bg-[#1c1c1c] border border-[#444] rounded px-1 py-1 text-[#ddd]"
+        >
+          <option value="">All types</option>
+          {TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
         <button type="submit" className="px-3 py-1 rounded bg-[#333] text-[#ddd] hover:bg-[#444]">
           Search
         </button>
@@ -141,7 +174,10 @@ export const PackagesView = React.memo(function PackagesView() {
 
       {controlEnabled && consent && (
         <div className="border border-[#d7af00] rounded p-2 flex flex-col gap-2">
-          <div className="text-[#ffd75f] font-bold">{consent.spec} asks for sensitive access. Packages are unsigned.</div>
+          <div className="text-[#ffd75f] font-bold">
+            {consent.spec} asks for sensitive access. {consentVerdict(consent.trust, consent.signer)} An unsigned
+            package still installs; only a broken signature or a change of signer stops it.
+          </div>
           {consent.text.trim() ? (
             <pre className="whitespace-pre-wrap text-[#ddd] text-[11px]">{consent.text}</pre>
           ) : (
@@ -166,8 +202,11 @@ export const PackagesView = React.memo(function PackagesView() {
 
       {rows === null && !error && <div className="text-[#808080]">Loading the catalog…</div>}
       {rows !== null && rows.length === 0 && <div className="text-[#808080]">No packages match.</div>}
+      {rows !== null && rows.length > 0 && shown.length === 0 && (
+        <div className="text-[#808080]">No packages of type {type}.</div>
+      )}
       <ul className="flex flex-col gap-2">
-        {(rows || []).map((p) => (
+        {shown.map((p) => (
           <li key={p.name} className="border border-[#333] rounded p-2 flex flex-col gap-1">
             <div className="flex items-center gap-2">
               <span className="text-[#ffffaf] font-mono">{p.name}</span>
@@ -196,6 +235,7 @@ export const PackagesView = React.memo(function PackagesView() {
                 </button>
               )}
             </div>
+            <div className="text-[#808080] text-[11px]">{trustLine(p)}</div>
             {p.description && <div className="text-[#bbb]">{p.description}</div>}
           </li>
         ))}

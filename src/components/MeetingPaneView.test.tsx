@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaneBox } from './PaneBox';
 import { MeetingPaneView } from './MeetingPaneView';
@@ -32,6 +32,17 @@ vi.mock('@livekit/components-react', () => ({
   useParticipants: () => [],
   useDataChannel: () => ({}),
 }));
+
+// MEETING-FLAKE: MeetingRoom is a lazy import, and on a loaded machine (AFFECTED's parallel vitest at load1 ~14,
+// 12-06) loading it took longer than waitFor's default 1000 ms. The first load here is held back on purpose, longer
+// than that default, so a room wait without its own timeout fails every time instead of now and then.
+const SLOW_IMPORT_MS = 1500;
+// Room waits allow the held import plus a loaded machine's own delay, well inside vitest's 5 s per test.
+const ROOM_WAIT_MS = 4000;
+vi.mock('./MeetingPanel', async (importOriginal) => {
+  await new Promise((resolve) => setTimeout(resolve, SLOW_IMPORT_MS));
+  return importOriginal();
+});
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.c2ln';
 
@@ -293,7 +304,7 @@ describe('livekit meeting pane', () => {
     await act(async () => {
       resolveMeetingToken({ pane_id: 'pm1', url: 'wss://lk.rysh.ai', token: JWT, identity: 'user:1', expires_at: 'x' });
     });
-    await waitFor(() => expect(screen.getByTestId('room')).toBeInTheDocument());
+    expect(await screen.findByTestId('room', {}, { timeout: ROOM_WAIT_MS })).toBeInTheDocument();
     expect(lk.roomProps).toMatchObject({ serverUrl: 'wss://lk.rysh.ai', token: JWT, connect: true, audio: false });
   });
 
@@ -304,7 +315,7 @@ describe('livekit meeting pane', () => {
     await act(async () => {
       resolveMeetingToken({ pane_id: 'pm1', url: 'wss://lk.rysh.ai', token: JWT });
     });
-    await waitFor(() => expect(screen.getByTestId('room')).toBeInTheDocument());
+    expect(await screen.findByTestId('room', {}, { timeout: ROOM_WAIT_MS })).toBeInTheDocument();
     const { ws: _ws, ...rest } = useStore.getState();
     expect(JSON.stringify(rest, (_k, v) => (typeof v === 'function' ? undefined : v))).not.toContain(JWT);
     for (const call of setItem.mock.calls) expect(String(call[1])).not.toContain(JWT);
@@ -354,7 +365,7 @@ describe('livekit meeting pane', () => {
     await act(async () => {
       resolveMeetingToken({ pane_id: 'pm1', url: 'wss://lk.rysh.ai', token: JWT });
     });
-    await waitFor(() => expect(screen.getByTestId('room')).toBeInTheDocument());
+    expect(await screen.findByTestId('room', {}, { timeout: ROOM_WAIT_MS })).toBeInTheDocument();
     // The room's own disconnect (not the header Leave): local only.
     act(() => (lk.roomProps!.onDisconnected as () => void)());
     fireEvent.click(await screen.findByRole('button', { name: 'Rejoin' }));

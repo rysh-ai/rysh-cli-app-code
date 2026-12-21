@@ -1,6 +1,6 @@
 {
   "name": "rysh-cli-app",
-  "version": "0.2.24",
+  "version": "0.2.34",
   "private": true,
   "description": "Rysh Desktop — Agentic terminal multiplexer with embedded web panes",
   "homepage": "https://rysh.ai",
@@ -28,6 +28,7 @@
     "livekit-client": "^2.22.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "ws": "8.23.0",
     "zustand": "^4.5.5"
   },
   "devDependencies": {
@@ -38,6 +39,7 @@
     "@testing-library/react": "^16.3.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "electron": "^41.10.1",

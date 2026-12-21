@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   reviewSend: vi.fn(),
   reviewApprove: vi.fn(),
   reviewPlan: vi.fn(),
+  reviewStack: vi.fn(),
   listeners: new Set<(e: DiffEvent) => void>(),
 }));
 
@@ -35,6 +36,7 @@ vi.mock('../utils/diffApi', async (orig) => {
     reviewSend: (...a: unknown[]) => api.reviewSend(...a),
     reviewApprove: (...a: unknown[]) => api.reviewApprove(...a),
     reviewPlan: (...a: unknown[]) => api.reviewPlan(...a),
+    reviewStack: (...a: unknown[]) => api.reviewStack(...a),
     onDiffEvent: (l: (e: DiffEvent) => void) => {
       api.listeners.add(l);
       return () => api.listeners.delete(l);
@@ -81,6 +83,7 @@ beforeEach(() => {
   api.commentDelete.mockResolvedValue({ id: 'c1', deleted: true });
   api.reviewSend.mockResolvedValue({ sent: ['c1', 'c2'], left: [] });
   api.reviewPlan.mockResolvedValue({ plan: PLAN, dir_source: 'agent.cwd' });
+  api.reviewStack.mockResolvedValue({ candidates: [], children: [] });
   api.reviewApprove.mockResolvedValue({ commit: 'abc1234def', committed: true, remote: 'origin', branch: 'fix-login', base: 'dev', pr: { number: 12, html_url: 'https://github.com/o/r/pull/12' } });
 });
 afterEach(() => {

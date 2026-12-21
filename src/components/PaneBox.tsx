@@ -251,6 +251,8 @@ interface Props {
   conversationMessages?: ConversationMessage[];
   // Lane name shown on the first visible pane of a lane (rysh-cli f59e26c).
   laneName?: string;
+  /** PHONE-REVIEW: the phone page opens this pane with its Review strip (a /mobile?pane=<id>&review=1 link). */
+  initialReviewOpen?: boolean;
 }
 
 export const PaneBox = React.memo(function PaneBox({
@@ -263,6 +265,7 @@ export const PaneBox = React.memo(function PaneBox({
   scrollLocked,
   conversationMessages,
   laneName,
+  initialReviewOpen,
 }: Props) {
   const focusPane = useStore((s) => s.focusPane);
   const setFullscreenPaneID = useStore((s) => s.setFullscreenPaneID);
@@ -669,7 +672,7 @@ export const PaneBox = React.memo(function PaneBox({
   const [replyOpen, setReplyOpen] = useState(false);
   // G3a: a pane with a worktree to review (the daemon's directory order).
   const reviewable = !!(pane.meta?.['review.dir'] || pane.meta?.['agent.cwd'] || pane.meta?.['fleet.worktree']);
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(!!initialReviewOpen && reviewable);
   // TL: the pane's timeline, offered only when this connection's daemon answered the probe (utils/timeline.ts).
   // Review and Timeline share the strip: opening one closes the other.
   const timelineSupported = useStore((s) => s.timelineSupported === true);
@@ -877,6 +880,21 @@ export const PaneBox = React.memo(function PaneBox({
           >
             Artifacts
           </button>
+          {/* PREVIEW a: the daemon picks the pane's port (one opens, several are listed); no forward from here (ledger 1296). */}
+          {!isAgentsBoard && !isMeeting && !isCompany && pane.pane_type !== 'approval' && inputMode !== 'web' && (
+            <button
+              type="button"
+              title="Show this pane's dev server in the pane (##preview)"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                sendCommand('submit_input', { text: '##preview', mode: 'rysh', pane_id: pane.id });
+              }}
+              className="bg-[#3a3a3a] text-[#d0d0d0] hover:bg-[#4a4a4a] px-1 rounded text-[10px] whitespace-nowrap cursor-pointer"
+            >
+              Preview
+            </button>
+          )}
           {pane.pane_type === 'approval' && (
             <span className="bg-[#5f5f00] text-[#ffff87] px-1 rounded text-[10px] whitespace-nowrap">
               APPROVAL

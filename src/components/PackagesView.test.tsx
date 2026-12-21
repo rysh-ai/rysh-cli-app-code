@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PackagesView } from './PackagesView';
 import { useStore } from '../store';
 
@@ -178,6 +178,93 @@ describe('PackagesView', () => {
     await waitFor(() =>
       expect(calls.find((c) => c.path === 'api/packages/uninstall')?.body).toEqual({ name: '@acme/helper' }),
     );
+  });
+
+  // Sprint 0.2.30 SKILL-STORE app half (rysh-cli branch skill-store 513c14cb, design out/skill-store/design.md):
+  // each row carries trust = signed (+ signer key id) | unsigned | unchecked, the verdict on the INSTALLED bytes.
+  // The index never carries trust, so a row that is not installed is "checked at install". Anything the view does
+  // not recognise claims nothing: it reads as not checked, never as signed.
+  it('shows the trust line per row, and claims nothing for an unknown verdict', async () => {
+    const row = (name: string, extra: Record<string, unknown>) => ({ ...helper, name, description: '', ...extra });
+    respond = catalog([
+      row('@acme/signed', { installed: '1.0.0', trust: 'signed', signer: 'k1-3f9a' }),
+      row('@acme/plain', { installed: '1.0.0', trust: 'unsigned' }),
+      row('@acme/fresh', { trust: 'unchecked' }),
+      row('@acme/old-daemon', {}),
+      row('@acme/bogus', { installed: '1.0.0', trust: 'verified', signer: 'k1-3f9a' }),
+      row('@acme/no-signer', { installed: '1.0.0', trust: 'signed' }),
+      row('@acme/odd-signer', { installed: '1.0.0', trust: 'signed', signer: 'k1 <b>x</b>' }),
+    ]);
+    const { container } = render(<PackagesView />);
+    const line = async (name: string) => (await screen.findByText(name)).closest('li')!.textContent || '';
+    expect(await line('@acme/signed')).toContain('signed by key k1-3f9a');
+    // Exact text of the trust line itself: the row's text also holds the Uninstall button.
+    expect(within((await screen.findByText('@acme/plain')).closest('li')!).getByText('unsigned')).toBeTruthy();
+    for (const n of ['@acme/fresh', '@acme/old-daemon', '@acme/bogus', '@acme/no-signer', '@acme/odd-signer']) {
+      const t = await line(n);
+      expect(t).toContain('signature checked at install');
+      expect(t).not.toMatch(/signed by/);
+    }
+    expect(container.textContent?.toLowerCase()).not.toContain('verified');
+    expect(container.textContent).not.toContain('<b>');
+  });
+
+  it('filters by type, mcp included, without asking the server again', async () => {
+    respond = catalog([
+      { ...helper, name: '@acme/agent' },
+      { ...helper, name: '@acme/files', type: 'mcp' },
+      { ...helper, name: '@acme/recipe', type: 'recipe' },
+    ]);
+    render(<PackagesView />);
+    await screen.findByText('@acme/agent');
+    const gets = calls.length;
+    const filter = screen.getByRole('combobox', { name: 'Type' }) as HTMLSelectElement;
+    expect(Array.from(filter.options).map((o) => o.value)).toEqual(['', 'agent', 'loop', 'recipe', 'humanoid', 'mcp']);
+    fireEvent.change(filter, { target: { value: 'mcp' } });
+    expect(screen.getByText('@acme/files')).toBeTruthy();
+    expect(screen.queryByText('@acme/agent')).toBeNull();
+    expect(screen.queryByText('@acme/recipe')).toBeNull();
+    fireEvent.change(filter, { target: { value: 'loop' } });
+    expect(screen.getByText(/No packages of type loop/)).toBeTruthy();
+    fireEvent.change(filter, { target: { value: '' } });
+    expect(screen.getByText('@acme/recipe')).toBeTruthy();
+    expect(calls.length).toBe(gets);
+  });
+
+  // security-lead-rysh-code 15722 C-1: the consent box must not read as reassurance. The cli installs an unsigned
+  // package; only a broken signature or a change of signer stops it. The consent reply carries the verdict on the
+  // archive being consented to (rysh-cli skill-store RED r3); the box shows it, in the same fail-closed shape as rows.
+  it('the consent box says an unsigned package still installs, and shows this version verdict when known', async () => {
+    const cases: [Record<string, unknown>, string | null][] = [
+      [{ trust: 'unsigned' }, 'This version is unsigned.'],
+      [{ trust: 'signed', signer: 'k1-3f9a' }, 'This version is signed by key k1-3f9a.'],
+      [{}, null],
+      [{ trust: 'verified', signer: 'k1-3f9a' }, null],
+      [{ trust: 'signed' }, null],
+      [{ trust: 'signed', signer: 'k1 <b>x</b>' }, null],
+    ];
+    for (const [verdict, line] of cases) {
+      cleanup();
+      respond = (c) =>
+        c.method === 'GET'
+          ? { status: 200, body: { packages: [{ ...helper, trust: 'unchecked' }] } }
+          : { status: 409, body: { needs_consent: true, spec: '@acme/helper@1.0.0', consent: 'env: DEPLOY_TOKEN', ...verdict } };
+      const { container } = render(<PackagesView />);
+      fireEvent.click(await screen.findByRole('button', { name: /^install$/i }));
+      fireEvent.click(screen.getByRole('button', { name: /confirm install/i }));
+      await screen.findByText(/DEPLOY_TOKEN/);
+      const box = screen.getByText(/asks for sensitive access/).parentElement?.textContent || '';
+      expect(box).toContain('An unsigned package still installs; only a broken signature or a change of signer stops it.');
+      expect(box).not.toMatch(/Its signature is checked when it installs|Packages are unsigned/);
+      if (line) {
+        expect(box).toContain(line);
+      } else {
+        expect(box).not.toMatch(/This version is/);
+        expect(box).toContain('This version was not checked.');
+      }
+      expect(container.textContent?.toLowerCase()).not.toContain('verified');
+      expect(container.textContent).not.toContain('<b>');
+    }
   });
 
   it('searches with the query', async () => {

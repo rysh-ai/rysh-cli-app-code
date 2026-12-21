@@ -94,6 +94,7 @@ export class RouteChooser {
   // (security-lead 15207 LOW-1: a forget() or a newer choose() while a tag check is pending wins).
   private gen = 0;
   private readonly opts: ChooserOptions;
+  private readonly listeners = new Set<(route: Route) => void>();
 
   constructor(opts: ChooserOptions) {
     this.opts = opts;
@@ -110,6 +111,7 @@ export class RouteChooser {
       if (gen !== this.gen) return null;
       if (ok) {
         this.current = route;
+        for (const fn of [...this.listeners]) fn(route);
         return route;
       }
     }
@@ -149,6 +151,17 @@ export class RouteChooser {
     };
   }
 
+  /**
+   * REMOTE-ROUTE b ROUTE-UP: `fn` hears every route a choose() proves while it is still the newest (a stale or
+   * forgotten choose() tells nothing). Returns the unsubscribe; forget() drops every listener.
+   */
+  subscribe(fn: (route: Route) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
   /** A request on the current route failed: probe again. */
   noteFailure(): void {
     void this.choose();
@@ -160,5 +173,6 @@ export class RouteChooser {
     this.key?.fill(0);
     this.key = null;
     this.current = null;
+    this.listeners.clear();
   }
 }

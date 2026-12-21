@@ -6,8 +6,12 @@ import { PairingsView } from './PairingsView';
 import { HumanoidsView } from './HumanoidsView';
 import { PackagesView } from './PackagesView';
 import { UsageHistoryView } from './UsageHistoryView';
+import { EmailThreadsView } from './EmailThreadsView';
+import { TeamInsightsView } from './TeamInsightsView';
 import { DevicesView } from './DevicesView';
 import { PortsView } from './PortsView';
+import { IssuesView } from './IssuesView';
+import { LanDoorView } from './LanDoorView';
 import { TaskBoard } from '../taskboard/TaskBoard';
 import { useTaskBoardReady } from '../taskboard/available';
 import type { DashboardTab } from '../types';
@@ -29,10 +33,18 @@ const TABS: { id: DashboardTab; label: string }[] = [
   { id: 'packages', label: 'Packages' },
   // E6-HIST H-4 (design 096): this machine's agent usage (desktop bridge, else the web route).
   { id: 'usage', label: 'Usage' },
+  // EM-CONV b: e-mail threads per customer, drafts wait for the human yes.
+  { id: 'email', label: 'E-mail' },
+  // TEAM-INSIGHTS: the workspace's members by week (server insights, through the local rysh; admins only).
+  { id: 'insights', label: 'Team' },
   // Design 119 S1: browsers and phones signed in to the web UI.
   { id: 'devices', label: 'Devices' },
   // Design 120 S2: ports the panes listen on; a forward opens only here (ledger 1296).
   { id: 'ports', label: 'Ports' },
+  // ISSUE-BROWSE: open issues of the connected ticket hosts, with assign-to-rysh in control mode.
+  { id: 'issues', label: 'Issues' },
+  // Design 147 LAN-DOOR intake: pair with another machine's lan door (desktop app only).
+  { id: 'lan', label: 'LAN' },
 ];
 
 export const ControlDashboard = React.memo(function ControlDashboard() {
@@ -87,7 +99,7 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
 
       {/* Tabs */}
       <div className="flex items-center gap-1 px-3 py-2 border-b border-[#333]">
-        {TABS.filter((tab) => tab.id !== 'tasks' || tasksReady).map((tab) => (
+        {TABS.filter((tab) => (tab.id !== 'tasks' || tasksReady) && (tab.id !== 'lan' || !!window.electronAPI?.lan)).map((tab) => (
           <button
             key={tab.id}
             onClick={() => setDashboardTab(tab.id)}
@@ -110,8 +122,12 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
         {dashboardTab === 'tasks' && tasksReady && <TaskBoard />}
         {dashboardTab === 'packages' && <PackagesView />}
         {dashboardTab === 'usage' && <UsageHistoryView />}
+        {dashboardTab === 'email' && <EmailThreadsView />}
+        {dashboardTab === 'insights' && <TeamInsightsView />}
         {dashboardTab === 'devices' && <DevicesView />}
         {dashboardTab === 'ports' && <PortsView />}
+        {dashboardTab === 'issues' && <IssuesView />}
+        {dashboardTab === 'lan' && <LanDoorView />}
       </div>
     </div>
   );

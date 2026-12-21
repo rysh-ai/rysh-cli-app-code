@@ -35,10 +35,14 @@ interface ElectronAPI {
   facetime: import('./types/facetime').FaceTimeAPI
   /** G1b: the panes that need the user now (main shows native notifications); onFocus: a notification was clicked. */
   needsYou: {
-    update: (panes: { id: string; title: string; reason: string }[]) => Promise<void>
+    update: (panes: { id: string; title: string; reason: string; requestId?: string; kind?: string }[]) => Promise<void>
     onFocus: (cb: (paneId: string) => void) => () => void
+    /** DESKTOP-NOTIFY: an Approve/Deny button on a notification (macOS). */
+    onDecide?: (cb: (d: { paneId: string; requestId: string; decision: 'yes' | 'no' }) => void) => () => void
   }
   remoteSetup: import('./types/remoteSetup').RemoteSetupAPI
+  /** Design 147 LAN-DOOR: the main-process lan door (six calls, two events; routes named by id, no token). */
+  lan?: import('../electron/lanApi').LanAPI
   artifacts: {
     list: (paneId: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
     get: (paneId: string, name: string) => Promise<{ ok: true; body: unknown } | { ok: false; error: string }>
@@ -88,7 +92,7 @@ interface ElectronAPI {
   }
 
   webPane: {
-    create: (paneId: string, url: string, profile: string, bounds?: { x: number; y: number; width: number; height: number }, opts?: { meeting?: boolean }) => Promise<{ success: boolean }>
+    create: (paneId: string, url: string, profile: string, bounds?: { x: number; y: number; width: number; height: number }, opts?: { meeting?: boolean; remote?: string }) => Promise<{ success: boolean }>
     destroy: (paneId: string) => Promise<{ success: boolean }>
     detach: (paneId: string) => Promise<{ success: boolean }>
     syncAlive: (keepIds: string[]) => Promise<{ success: boolean }>

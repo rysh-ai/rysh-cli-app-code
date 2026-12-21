@@ -86,7 +86,7 @@ describe('useWebSocket wiring', () => {
     expect(src).toMatch(/case 'task_changed':\s*\n\s*(\/\/[^\n]*\n\s*)*dispatchTaskChanged\(msg\.data\);/);
     // The Tasks tab stays hidden until this daemon answers (an older daemon ignores task_command).
     expect(src).toMatch(/ws\.onopen = \(\) => \{[\s\S]*?probeTaskBoard\(\);/);
-    expect(src).toMatch(/ws\.onclose = \(\) => \{[\s\S]*?resetTaskBoard\(\);/);
+    expect(src).toMatch(/ws\.onclose = \([^)]*\) => \{[\s\S]*?resetTaskBoard\(\);/);
     expect(src).toMatch(/import \{ probeTaskBoard, resetTaskBoard \} from '\.\.\/taskboard\/available';/);
     expect(src).toMatch(/case 'task_reply':\s*\n\s*(\/\/[^\n]*\n\s*)*resolveTaskReply\(msg\.data\);/);
   });

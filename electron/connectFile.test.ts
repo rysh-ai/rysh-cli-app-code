@@ -287,27 +287,33 @@ describe('wiring (static)', () => {
     expect(count).toBeGreaterThan(0)
     expect(count).toBeLessThan(main.indexOf('const bootPlan = planBoot('))
   })
+  // DESKTOP-FIRST-RUN (2026-12-19): the first-launch gate is read once, before the boot, into
+  // pickupFirstLaunch (its inputs — the marker and recentAtStart — do not change before the pickup), and the
+  // scan is async; the tests below hold the same S2.3/S2.4 guarantees on that shape.
+  const gate = /const pickupFirstLaunch = instance\.isPrimary && isFirstLaunchForPickup\(pickupMarker, recentAtStart\)/
   it('S2.4: a fresh connect file on first launch counts as a pending link, so boot skips the default workspace', () => {
+    expect(main).toMatch(gate)
     const plan = main.indexOf('const bootPlan = planBoot(')
     const first = main.indexOf('const firstLaunchFile =')
     expect(first).toBeGreaterThan(0)
     expect(first).toBeLessThan(plan)
-    expect(main.slice(first, plan)).toMatch(/isFirstLaunchForPickup\(pickupMarker, recentAtStart\)/)
-    expect(main.slice(first, plan)).toMatch(/findConnectFile\(connectFileDirs\(app\.getPath\('home'\)\), Date\.now\(\)\)/)
+    expect(main.slice(first, plan)).toMatch(/pickupFirstLaunch\s*\?\s*await findConnectFileAsync\(connectFileDirs\(app\.getPath\('home'\)\), Date\.now\(\)\)/)
     expect(main).toMatch(/pendingConnectLinks: pendingConnectLinks\.length \+ \(firstLaunchFile \? 1 : 0\)/)
   })
   it('the pickup runs only on first launch and marks it done', () => {
+    expect(main).toMatch(gate)
     const ready = main.indexOf('appReadyForConnect = true')
     const pick = main.indexOf('pickUpConnectFile(')
-    expect(main.slice(ready, pick)).toMatch(/isFirstLaunchForPickup\(pickupMarker, recentAtStart\)/)
+    expect(main.slice(ready, pick)).toMatch(/if \(pickupFirstLaunch\) \{/)
     expect(main.slice(ready, pick)).toMatch(/markPickupDone\(pickupMarker\)/)
   })
   it('only the primary picks up a connect file, once the app can open a workspace', () => {
+    expect(main).toMatch(gate)   // the gate starts with instance.isPrimary
     const ready = main.indexOf('appReadyForConnect = true')
     const pick = main.indexOf('pickUpConnectFile(')
     expect(ready).toBeGreaterThan(0)
     expect(pick).toBeGreaterThan(ready)
-    expect(main.slice(ready, pick)).toMatch(/instance\.isPrimary/)
+    expect(main.slice(ready, pick)).toMatch(/if \(pickupFirstLaunch\) \{/)
   })
   it('the claim goes through handleConnectLink (server confirm, --vehicle desktop, result checks)', () => {
     expect(main).toMatch(/claim: \(target\) => handleConnectTarget\(target\)/)
@@ -316,7 +322,8 @@ describe('wiring (static)', () => {
     // ipc.ts holds every handler (registerIpcHandlers); main supplies the callback.
     const ipc = readFileSync(resolve(__dirname, 'ipc.ts'), 'utf8')
     expect(ipc).toMatch(/ipcMain\.handle\('connect-company-file', async \(\) =>/)
-    expect(main).toMatch(/onConnectCompanyFile: \(\) => chooseConnectFile\(\)/)
+    // DESKTOP-REMOTE c4 L-8 (security-lead-rysh-code 17100): the callback refuses on a remote session first.
+    expect(main).toMatch(/onConnectCompanyFile: async \(\) => refusedOnRemote\('company'\) \?\? chooseConnectFile\(\)/)
     expect(main).toMatch(/extensions: \['ryshconnect'\]/)
     expect(main).toMatch(/claimConnectFile\(/)
   })

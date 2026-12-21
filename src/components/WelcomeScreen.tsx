@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useStore } from '../store';
 
 interface RecentWorkspace {
   path: string;
@@ -14,6 +15,8 @@ interface RecentWorkspace {
  */
 export function WelcomeScreen() {
   const [recent, setRecent] = useState<RecentWorkspace[]>([]);
+  // DESKTOP-REMOTE c4 L-8: company connect joins THIS Mac's daemon to a company; not offered on a remote session.
+  const remote = useStore((s) => s.remoteRoute !== null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Company Connect (design 037): the code from the company page, pasted in
@@ -96,6 +99,7 @@ export function WelcomeScreen() {
           >
             Open Workspace…
           </button>
+          {!remote && (
           <div className="mb-6 rounded border border-[#2a2a2a] p-3">
             <div className="text-[11px] uppercase tracking-wider text-[#666] mb-2">
               Have a company connect code?
@@ -136,6 +140,7 @@ export function WelcomeScreen() {
             </div>
             {connectStatus && <div className="mt-2 text-[12px] text-[#aaa]">{connectStatus}</div>}
           </div>
+          )}
 
           {recent.length > 0 && (
             <div>

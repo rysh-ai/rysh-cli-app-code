@@ -1,4 +1,5 @@
 import { sendCommand } from './commands';
+import { setRelayReplySink } from './relayMode';
 import type { LedgerEntryFields } from './books';
 
 // The renderer's side of the daemon's read-only diff review API (G3a part 1;
@@ -98,8 +99,10 @@ export class DiffApiError extends Error {
 // SC-C2 adds the PR and merge replies.
 const REPLY_TYPE_LIST = [
   'diff_files', 'diff_file', 'comment_list', 'comment_add', 'comment_state', 'comment_delete', 'review_send', 'review_plan', 'review_approve',
+  'review_stack',
   'pane_timeline', 'company_write',
   'pr_status', 'pr_conflicts', 'conflict_send', 'merge_plan', 'merge_approve', 'merge_records',
+  'ci_send',
   'share_control', 'share_follow',
   'artifact_publish',
 ] as const;
@@ -230,6 +233,11 @@ export function handleDiffMessage(msg: { type: string; data?: Record<string, unk
   return true;
 }
 
+// WEB-FULL a: a relayed command's answer arrives here as a socket reply would.
+setRelayReplySink((msg) => {
+  handleDiffMessage(msg);
+});
+
 // ---- pane timeline (TL) -------------------------------------------------------
 // rysh-cli session-persist-tl-daemon (out/tl-daemon-spec.md, docs/ws-protocol.md §2.13 / §3.16): a pane's turns,
 // tool calls, approvals, subagents and attention, read-only, one line each (at most 300 characters, never output
@@ -302,6 +310,8 @@ export interface PlanRequest {
   branch?: string;
   pr_base?: string;
   draft?: boolean;
+  /** STACKED-PR: stack the PR on that pane's open review; the daemon sets the base to its branch. */
+  parent_pane?: string;
 }
 
 /** What approve would do, as the daemon computed it (review_plan, read-only). */
@@ -316,6 +326,8 @@ export interface ApprovePlan {
   head: string;
   files: number;
   untracked: number;
+  /** The PR this one is stacked on (absent: none). */
+  parent_pr?: number;
   plan_token: string;
 }
 
@@ -338,11 +350,12 @@ export interface ApproveReply {
   pr: { number: number; html_url: string };
   repo?: string;
   dir_source?: string;
+  parent_pr?: number;
 }
 
 function planParams(paneId: string, a: PlanRequest): Record<string, unknown> {
   const params: Record<string, unknown> = { pane_id: paneId, title: a.title };
-  for (const k of ['body', 'branch', 'pr_base', 'draft'] as const) if (a[k] !== undefined && a[k] !== '') params[k] = a[k];
+  for (const k of ['body', 'branch', 'pr_base', 'draft', 'parent_pane'] as const) if (a[k] !== undefined && a[k] !== '') params[k] = a[k];
   return params;
 }
 
@@ -354,6 +367,28 @@ export function reviewPlan(paneId: string, a: PlanRequest): Promise<PlanReply> {
 /** Commits exactly the confirmed plan, pushes it and opens a GitHub PR with the daemon's token. */
 export function reviewApprove(paneId: string, a: ApproveRequest): Promise<ApproveReply> {
   return request('review_approve', { ...planParams(paneId, a), plan_token: a.plan_token }, APPROVE_TIMEOUT_MS);
+}
+
+/** One open review in a stack (STACKED-PR), from the daemon's approve stamps. */
+export interface ReviewStackEntry {
+  pane_id: string;
+  name?: string;
+  pr: number;
+  branch: string;
+  repo: string;
+}
+
+/** review_stack: the open reviews this pane can stack on, the one it is stacked on, the ones on it, its last stack line. */
+export interface ReviewStack {
+  candidates: ReviewStackEntry[];
+  parent?: ReviewStackEntry;
+  children: ReviewStackEntry[];
+  line?: string;
+}
+
+/** Read-only: where this pane's review sits in its stack. */
+export function reviewStack(paneId: string): Promise<ReviewStack> {
+  return request('review_stack', { pane_id: paneId });
 }
 
 // ---- PR, conflicts and the policy-gated merge (SC-C2) ---------------------------
@@ -385,10 +420,13 @@ export interface ChecksSummary {
 export interface PRStatusReply {
   /** null: no PR yet */
   pr: PRInfo | null;
-  checks: { name: string; state: CheckState; html_url?: string; finished_at?: number }[];
+  /** id: a GitHub check run's id; only a check run has a job log, a legacy status has no id (CI-LOOP) */
+  checks: { name: string; state: CheckState; html_url?: string; finished_at?: number; id?: number }[];
   checks_summary: ChecksSummary;
   /** the checks could not be read: never a pass */
   checks_error?: string;
+  /** CI-LOOP: failed-check logs sent to this pane's agent; absent on a daemon without ci_send */
+  ci_fix?: CIFixState;
   /** unix ms */
   fetched_at: number;
 }
@@ -421,7 +459,7 @@ export interface MergePlanReply {
   policy: {
     source: string;
     hash: string;
-    rules: { deny: boolean; methods: string[] | null; require_checks: string[] | null; allow_no_checks: boolean; require_up_to_date: boolean };
+    rules: { deny: boolean; methods: string[] | null; require_checks: string[] | null; allow_no_checks: boolean; require_up_to_date: boolean; ci_autofix?: boolean; ci_max_tries?: number };
     last_merge_hash?: string;
     /** the policy differs from the one of the repository's last merge (security-lead G3-4): shown before Confirm */
     changed_since_last_merge: boolean;
@@ -469,6 +507,18 @@ export function prConflicts(paneId: string): Promise<PRConflictsReply> {
 /** Sends the agent one note naming the conflicting files (needs control mode). */
 export function conflictSend(paneId: string): Promise<{ sent: boolean; files: number }> {
   return request('conflict_send', { pane_id: paneId });
+}
+
+/** CI-LOOP (sprint 0.2.26): tries per pane, capped by merge.ci_max_tries; auto only under policy merge.ci_autofix. */
+export interface CIFixState {
+  tries: number;
+  max_tries: number;
+  auto: boolean;
+}
+
+/** Sends the agent the tail of one failed check run's log, framed as untrusted notes (needs control mode). */
+export function ciSend(paneId: string, checkId: number): Promise<{ sent: boolean; check: string; tries: number; max_tries: number }> {
+  return request('ci_send', { pane_id: paneId, check_id: checkId });
 }
 
 /** Read-only: the gate and the plan_token to confirm. */

@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   prStatus: vi.fn(),
   prConflicts: vi.fn(),
   conflictSend: vi.fn(),
+  ciSend: vi.fn(),
   mergePlan: vi.fn(),
   mergeApprove: vi.fn(),
   mergeRecords: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('../utils/diffApi', async (orig) => {
     prStatus: wrap('prStatus'),
     prConflicts: wrap('prConflicts'),
     conflictSend: wrap('conflictSend'),
+    ciSend: wrap('ciSend'),
     mergePlan: wrap('mergePlan'),
     mergeApprove: wrap('mergeApprove'),
     mergeRecords: wrap('mergeRecords'),
@@ -71,13 +73,14 @@ const RECORD: MergeRecord = {
   id: 'r1', repo: 'app', pr: 12, head_sha: 'abcdef1234', method: 'merge', at: Date.UTC(2026, 10, 19, 12, 0), by: { door: 'app', pane: '', name: 'owner' },
   gate: { ok: true, reasons: [] }, checks_summary: { total: 3, pass: 3, fail: 0, pending: 0 }, todos_open: 0, policy: { source: 'org', hash: 'h1' }, result: 'merged', merge_sha: '9988776655',
 };
-const WRITES = ['conflictSend', 'mergeApprove', 'commentAdd'] as const;
+const WRITES = ['conflictSend', 'ciSend', 'mergeApprove', 'commentAdd'] as const;
 const noWrites = () => WRITES.forEach((w) => expect(api[w]).not.toHaveBeenCalled());
 
 beforeEach(() => {
   api.prStatus.mockResolvedValue(STATUS);
   api.prConflicts.mockResolvedValue({ base_sha: 'b1', base_fresh: true, files: [] });
   api.conflictSend.mockResolvedValue({ sent: true, files: 2 });
+  api.ciSend.mockResolvedValue({ sent: true, check: 'lint', tries: 1, max_tries: 3 });
   api.mergePlan.mockResolvedValue(OK_PLAN);
   api.mergeApprove.mockResolvedValue({ merged: true, merge_sha: '1234567890', record_id: 'r2' });
   api.mergeRecords.mockResolvedValue({ repo: 'app', records: [] });
@@ -288,5 +291,105 @@ describe('merge history', () => {
     expect(rows[0].textContent).toMatch(/merged · #12 · merge · by owner via app · 9988776/);
     expect(rows[1].textContent).toMatch(/refused · #12/);
     expect(rows[1].textContent).toContain('draft');
+  });
+});
+
+// CI-LOOP (sprint 0.2.26, out/rysh-sprint-0.2.26-impl.md "CI-LOOP" step 4): a failed check run offers
+// "Send to agent", which sends the tail of its job log (daemon ci_send, framed as untrusted notes) only after
+// Confirm. The daemon caps tries per pane (merge.ci_max_tries, default 3); at the cap the button is disabled and
+// says why. A legacy status has no check-run id, so no log and no button. Auto-send is the daemon's (policy
+// merge.ci_autofix, off by default); the panel only says when it is on.
+const CI_STATUS: PRStatusReply = {
+  ...STATUS,
+  checks: [
+    { name: 'build', state: 'success', id: 101 },
+    { name: 'lint', state: 'failure', id: 102 },
+    { name: 'e2e', state: 'running', id: 103 },
+    { name: 'legacy-ci', state: 'failure' },
+  ],
+  checks_summary: { total: 4, pass: 1, fail: 2, pending: 1 },
+  ci_fix: { tries: 0, max_tries: 3, auto: false },
+};
+const sendIn = (name: string) => {
+  const li = screen.getByText(name).closest('li') as HTMLElement;
+  return Array.from(li.querySelectorAll('button')).find((b) => b.textContent === 'Send to agent') ?? null;
+};
+
+describe('CI fix: send a failed check to the agent', () => {
+  it('red check offers Send to agent; it sends that check only after Confirm, and Cancel sends nothing', async () => {
+    api.prStatus.mockResolvedValue(CI_STATUS);
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    expect(sendIn('build')).toBeNull();
+    expect(sendIn('e2e')).toBeNull();
+    expect(screen.getByText('0 of 3 tries used')).toBeTruthy();
+    fireEvent.click(sendIn('lint')!);
+    expect(confirmBox().textContent).toMatch(/lint/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    noWrites();
+    fireEvent.click(sendIn('lint')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(api.ciSend).toHaveBeenCalledWith('p1', 102));
+    expect(api.ciSend).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Sent the agent the log of lint \(try 1 of 3\)/)).toBeTruthy();
+    expect(screen.getByText('1 of 3 tries used')).toBeTruthy();
+  });
+
+  it('red check offers Send to agent, disabled at max tries', async () => {
+    api.prStatus.mockResolvedValue({ ...CI_STATUS, ci_fix: { tries: 3, max_tries: 3, auto: false } });
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    const b = sendIn('lint')!;
+    expect(b.disabled).toBe(true);
+    expect(screen.getByText('3 of 3 tries used: fix it by hand or raise merge.ci_max_tries')).toBeTruthy();
+    fireEvent.click(b);
+    expect(screen.queryByRole('alertdialog', { name: 'Confirm' })).toBeNull();
+    noWrites();
+  });
+
+  it('a legacy status (no check-run id) has no log, so no button', async () => {
+    api.prStatus.mockResolvedValue(CI_STATUS);
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('legacy-ci');
+    expect(sendIn('legacy-ci')).toBeNull();
+  });
+
+  it('a daemon without ci_send (no ci_fix in pr_status) shows no button', async () => {
+    api.prStatus.mockResolvedValue({ ...CI_STATUS, ci_fix: undefined });
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    expect(sendIn('lint')).toBeNull();
+    expect(screen.queryByText(/tries used/)).toBeNull();
+  });
+
+  it('the daemon refusing at the cap is said in words and disables the button', async () => {
+    api.prStatus.mockResolvedValue({ ...CI_STATUS, ci_fix: { tries: 2, max_tries: 3, auto: false } });
+    api.ciSend.mockRejectedValueOnce(new DiffApiError('max_tries', 'max_tries'));
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    fireEvent.click(sendIn('lint')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('This pane reached its CI fix tries; nothing was sent.')).toBeTruthy();
+    expect(sendIn('lint')!.disabled).toBe(true);
+  });
+
+  it('a check that is no longer a failed run on the head (no_check) is said and the PR is read again', async () => {
+    api.prStatus.mockResolvedValue(CI_STATUS);
+    api.ciSend.mockRejectedValueOnce(new DiffApiError('no_check', 'no_check'));
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    expect(api.prStatus).toHaveBeenCalledTimes(1);
+    fireEvent.click(sendIn('lint')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText(/no longer a failed check run on the pull request head; nothing was sent/)).toBeTruthy();
+    await waitFor(() => expect(api.prStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it('auto-send under policy is said, never switched on from here', async () => {
+    api.prStatus.mockResolvedValue({ ...CI_STATUS, ci_fix: { tries: 1, max_tries: 3, auto: true } });
+    render(<MergeSection paneId="p1" />);
+    await screen.findByText('lint');
+    expect(screen.getByText(/Auto-send is on \(policy merge\.ci_autofix\)/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 });

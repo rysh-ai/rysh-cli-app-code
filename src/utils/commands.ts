@@ -1,4 +1,5 @@
 import { useStore } from '../store';
+import { getRelayMode, relaySend } from './relayMode';
 
 /**
  * Send a command to the Go server via WebSocket.
@@ -46,6 +47,11 @@ const FOCUS_ADOPTING_ACTIONS = new Set([
 ]);
 
 export function sendCommand(action: string, params?: Record<string, unknown>): void {
+  // WEB-FULL a: under rysh.ai/relay/ a command goes framed to the host's allow-list, never over a socket.
+  if (getRelayMode()) {
+    relaySend(action, params || {});
+    return;
+  }
   const ws = useStore.getState().ws;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (FOCUS_ADOPTING_ACTIONS.has(action)) {

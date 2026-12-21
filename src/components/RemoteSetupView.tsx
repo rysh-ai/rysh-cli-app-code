@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { httpUrl } from '../utils/safeUrl'
+import { useStore } from '../store'
+import { REMOTE_NOT_AVAILABLE } from '../utils/lanRest'
 import {
   SETUP_CHANNEL_LABELS, SETUP_CHANNEL_ORDER, SETUP_CRED_FIELDS, SETUP_OWNER_HINTS,
   type SetupBinding, type SetupChannel, type SetupCheck, type SetupLink,
@@ -52,7 +54,24 @@ function botFrom(binding?: SetupBinding): string {
 const btn = 'px-2 py-0.5 rounded text-[11px] bg-[#005f5f] text-[#87ffff] hover:bg-[#008080] disabled:opacity-40'
 const input = 'bg-[#1a1a1a] border border-[#444] rounded text-[#d4d4d4] text-[12px] px-2 py-1 outline-none w-full'
 
-export function RemoteSetupView({ onClose, onDone }: { onClose: () => void; onDone?: (binding: SetupBinding) => void }) {
+export function RemoteSetupView(props: { onClose: () => void; onDone?: (binding: SetupBinding) => void }) {
+  // DESKTOP-REMOTE c2 (DR-5): setup configures THIS Mac's daemon through the bundled CLI; on a remote session it
+  // would act on the wrong machine, so it is closed and nothing is called.
+  const remote = useStore((s) => s.remoteRoute)
+  if (remote && window.electronAPI?.lan) {
+    return (
+      <div className="p-3 text-[12px] text-[#d4d4d4] flex flex-col gap-2">
+        <div>Remote setup is {REMOTE_NOT_AVAILABLE}: it sets up this Mac. Go back to this Mac to use it.</div>
+        <button className={btn} onClick={props.onClose}>
+          Close
+        </button>
+      </div>
+    )
+  }
+  return <RemoteSetupLocal {...props} />
+}
+
+function RemoteSetupLocal({ onClose, onDone }: { onClose: () => void; onDone?: (binding: SetupBinding) => void }) {
   const api = window.electronAPI?.remoteSetup
   const [stage, setStage] = useState<Stage>('channel')
   const [channel, setChannel] = useState<SetupChannel>('telegram')

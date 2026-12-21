@@ -10,6 +10,8 @@ import { resolveMeetingReply } from '../meeting/controls';
 import { wsProtocols } from '../utils/auth';
 import { resendVisiblePanes } from '../utils/visiblePanes';
 import { handleDiffMessage } from '../utils/diffApi';
+import { getRelayMode, mergeRelayLayout, relayEnded, relayLayout, relayShareMessage, relaySocketUrl } from '../utils/relayMode';
+import type { WorkspaceSnapshot } from '../types';
 import { handleArtifactMessage } from '../utils/artifactApi';
 import { handleShareMessage, resetSharePresence } from '../utils/sharePresence';
 import { handleArtifactCommentsMessage } from '../utils/artifactComments';
@@ -17,6 +19,8 @@ import { firstPaneId, maybeProbeTimeline } from '../utils/timeline';
 import { addToInbox, removeFromInbox } from '../utils/approvalInbox';
 import { showNext } from '../utils/approvals';
 import { getServerBase } from '../utils/serverBase';
+import { getRouteSet, pickRoute, type RouteDial } from '../utils/routeSocket';
+import { lanBridgeSocket } from '../utils/lanBridgeSocket';
 
 /**
  * Manages the WebSocket lifecycle: connect, receive snapshots/approvals,
@@ -83,10 +87,37 @@ export function useWebSocket() {
 
     // FL-3: the ticket for the next connect to a sandbox relay (one per connect; null = ask for one).
     let relayProtocols: string[] | null = null;
+    // REMOTE-ROUTE: the dial for the next connect (null = pick one), and whether the last route socket closed, so
+    // the next pick probes again instead of taking the route that just failed.
+    let routeDial: RouteDial | null = null;
+    let routeFailed = false;
+    // REMOTE-ROUTE b RELAY-WS: the relay page's one-time socket ticket for the next connect (null = ask for one).
+    let shareProtocols: string[] | null = null;
+    // REMOTE-ROUTE b ROUTE-UP: the route socket was closed on purpose to move to a newly proven route.
+    let routeUp = false;
 
     function connect() {
       const sidecarPort = useStore.getState().sidecarPort;
-      const server = window.electronAPI ? null : getServerBase();
+      // DESKTOP-REMOTE (design 147 slice c1): a paired lan door opened from the LAN tab takes the place of the
+      // local sidecar; main dials it by route id and frames cross on a channel (lanBridgeSocket).
+      const lan = window.electronAPI?.lan;
+      const remote = lan ? useStore.getState().remoteRoute : null;
+      const routes = window.electronAPI ? null : getRouteSet();
+      if (routes && routeDial === null) {
+        const again = routeFailed;
+        routeFailed = false;
+        pickRoute(routes, again).then(
+          (d) => {
+            if (unmounted) return;
+            if (!d) { routeFailed = true; reconnectTimerRef.current = setTimeout(connect, 2000); return; }
+            routeDial = d;
+            connect();
+          },
+          () => { if (!unmounted) { routeFailed = true; reconnectTimerRef.current = setTimeout(connect, 2000); } },
+        );
+        return;
+      }
+      const server = window.electronAPI || routes ? null : getServerBase();
       if (server && relayProtocols === null) {
         server.protocols().then(
           (p) => { if (unmounted) return; relayProtocols = p; connect(); },
@@ -95,22 +126,52 @@ export function useWebSocket() {
         return;
       }
 
+      // WEB-FULL a: on the relay page there is no daemon socket; calls go framed (relayMode.ts). WEB-FULL b1: live
+      // output comes on the relay socket, which carries the share's frames only (relayShareMessage). A route set
+      // (REMOTE-ROUTE) takes precedence over relay mode.
+      const relay = routes ? null : getRelayMode();
+      if (relay && !relay.socketProtocols) return;
+      if (relay?.socketProtocols && shareProtocols === null) {
+        relay.socketProtocols().then(
+          (p) => { if (unmounted) return; shareProtocols = p; connect(); },
+          () => { if (!unmounted && getRelayMode()) reconnectTimerRef.current = setTimeout(connect, 2000); },
+        );
+        return;
+      }
+
       // In Electron, no sidecar port means there's no active session (e.g. after
       // Detach Session). Don't open a doomed browser-mode socket — retry quietly
       // until a workspace is opened and a port is set, then connect to it.
-      if (window.electronAPI && !sidecarPort) {
+      if (window.electronAPI && !sidecarPort && !remote) {
         reconnectTimerRef.current = setTimeout(connect, 2000);
         return;
       }
 
       let wsUrl: string;
       let protocols: string[] = [];
-      if (window.electronAPI && sidecarPort) {
+      // REMOTE-ROUTE b: the relay page's relay route speaks the share socket's frames, like its plain relay socket;
+      // every other socket (lan, the daemon, FL-3) keeps the daemon protocol.
+      const dialKind = routes && routeDial ? routeDial.kind : null;
+      const share = relay !== null || (dialKind === 'relay' && getRelayMode() !== null);
+      if (relay?.socketProtocols && shareProtocols) {
+        // WEB-FULL b1, REMOTE-ROUTE b: this connect's one-time socket ticket rides as a subprotocol, never in the URL.
+        wsUrl = relaySocketUrl(relay.shareId);
+        protocols = shareProtocols;
+        shareProtocols = null;
+      } else if (lan && remote) {
+        // DESKTOP-REMOTE: no URL here; the socket below is the lan bridge channel for this route id.
+        wsUrl = '';
+      } else if (window.electronAPI && sidecarPort) {
         // Electron mode: connect to sidecar on localhost (content-plane
         // stream). No credential to present: the app's daemons run in control
         // mode — loopback-only, no login — and that is the only kind it talks
         // to over this socket.
         wsUrl = `ws://127.0.0.1:${sidecarPort}/ws?stream=1`;
+      } else if (routes && routeDial) {
+        // REMOTE-ROUTE: the proven route with its own credential, used for this connect only.
+        wsUrl = routeDial.wsUrl;
+        protocols = routeDial.protocols;
+        routeDial = null;
       } else if (server && relayProtocols) {
         // FL-3: a sandbox's rysh session through the rysh.ai relay, with this connect's one-time ticket.
         wsUrl = server.wsUrl;
@@ -128,10 +189,29 @@ export function useWebSocket() {
         protocols = wsProtocols();
       }
 
-      const ws = protocols.length > 0 ? new WebSocket(wsUrl, protocols) : new WebSocket(wsUrl);
+      const ws = lan && remote
+        ? lanBridgeSocket(lan, remote.id)
+        : protocols.length > 0 ? new WebSocket(wsUrl, protocols) : new WebSocket(wsUrl);
+      const viaRoute = routes !== null;
+      // ROUTE-UP: a route of another kind proven by a current choose() (watch() on online or visible) moves the
+      // socket at once; the next dial takes that route without probing again.
+      const offRouteUp = dialKind && routes?.chooser.subscribe
+        ? routes.chooser.subscribe((r) => {
+          if (unmounted || r.kind === dialKind || routeUp) return;
+          routeUp = true;
+          ws.close();
+        })
+        : null;
 
       ws.onopen = () => {
         if (unmounted) { ws.close(); return; }
+        if (share) {
+          // WEB-FULL b2: the session's whole layout (every tab's panes) from the host, framed.
+          relayLayout().then(
+            (snap) => { if (snap && !unmounted) useStore.getState().setSnapshot(snap as unknown as WorkspaceSnapshot, true); },
+            () => {},
+          );
+        }
         useStore.getState().setConnected(true);
         useStore.getState().setWs(ws);
         // A new connection holds no pane size claims on the daemon — the old
@@ -150,7 +230,13 @@ export function useWebSocket() {
 
       ws.onmessage = (evt) => {
         try {
-          const msg = JSON.parse(evt.data);
+          let msg = share ? relayShareMessage(evt.data) : JSON.parse(evt.data);
+          if (!msg) return;
+          if (share && msg.type === 'snapshot') {
+            // WEB-FULL b2: a share layout frame refreshes its own tab of the session's layout.
+            const prev = useStore.getState().snapshot as unknown as Record<string, unknown> | null;
+            msg = { ...msg, data: mergeRelayLayout(prev, msg.data) };
+          }
           // Diff review replies (asker-only, by request_id) and events
           // (G3a, ws-protocol.md §2.12) belong to utils/diffApi.
           if (handleShareMessage(msg)) return;
@@ -468,6 +554,11 @@ export function useWebSocket() {
               // profile's persistent session partition so web panes on it carry
               // the Google session (for third-party "Sign in with Google").
               // Profile-scoped, not pane-scoped — no store/display change.
+              // DESKTOP-REMOTE c3 R-4: never from a remote daemon (it would write cookies into this Mac's profiles).
+              if (remote || useStore.getState().remoteRoute) {
+                console.warn('[web] import cookies is not available on a remote session');
+                break;
+              }
               if (msg.data?.profile && Array.isArray(msg.data?.cookies) && window.electronAPI) {
                 window.electronAPI.webPane
                   .importCookies(msg.data.profile, msg.data.cookies)
@@ -510,12 +601,25 @@ export function useWebSocket() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (e?: CloseEvent) => {
+        offRouteUp?.();
         if (unmounted) return;
         useStore.getState().setConnected(false);
         useStore.getState().setWs(null);
         resetTaskBoard();
         resetSharePresence();
+        // WEB-FULL b1: 4401 is the relay session's end (token expiry, sign-out, the share's stop); no reconnect.
+        if (share && e?.code === 4401) {
+          relayEnded();
+          return;
+        }
+        if (routeUp) {
+          routeUp = false;
+          connect();
+          return;
+        }
+        // REMOTE-ROUTE: the route under this socket may be gone; the next connect probes again.
+        if (viaRoute) routeFailed = true;
         reconnectTimerRef.current = setTimeout(connect, 2000);
       };
 
@@ -528,7 +632,7 @@ export function useWebSocket() {
     if (window.electronAPI) {
       const checkPort = () => {
         const port = useStore.getState().sidecarPort;
-        if (port) {
+        if (port || useStore.getState().remoteRoute) {
           connect();
         } else {
           setTimeout(checkPort, 200);

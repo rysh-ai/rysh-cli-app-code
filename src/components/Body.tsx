@@ -147,12 +147,13 @@ export function Body() {
   const paneContent = useStore((s) => s.paneContent);
   const paneVT = useStore((s) => s.paneVT);
   const sidecarPort = useStore((s) => s.sidecarPort);
+  const remoteRoute = useStore((s) => s.remoteRoute);
   const renderCache = useRef(new Map<string, PaneRenderEntry>()).current;
 
   if (!snapshot?.tabs) {
     // No sidecar port in Electron => no active session (e.g. after Detach).
     // Show a clear, intentional empty state that points the way back.
-    if (window.electronAPI && !sidecarPort) {
+    if (window.electronAPI && !sidecarPort && !remoteRoute) {
       return (
         <div className="flex-1 flex flex-col items-center justify-center gap-2 text-[#666] p-5 select-none">
           <div className="text-[15px] text-[#888]">No active session</div>

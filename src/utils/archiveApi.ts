@@ -1,4 +1,5 @@
 import { apiFetch } from './auth';
+import { remoteResponse, remoteRouteId } from './lanRest';
 
 // ARCH (rysh-cli company-infra-arch 938f398b): archive / unarchive a pane (an agent chat). An archived pane is
 // hidden from the pane list and the TUI, keeps running with its meta, and unarchive shows it again.
@@ -32,7 +33,7 @@ async function fail(resp: Response): Promise<ArchiveError> {
 }
 
 export async function listArchived(): Promise<ArchivedPane[]> {
-  const resp = await apiFetch('/api/control/archived');
+  const resp = remoteRouteId() ? await remoteResponse('archived', {}) : await apiFetch('/api/control/archived');
   if (!resp.ok) throw await fail(resp);
   const j = (await resp.json()) as { panes?: unknown };
   return Array.isArray(j?.panes)
@@ -41,7 +42,10 @@ export async function listArchived(): Promise<ArchivedPane[]> {
 }
 
 async function post(paneId: string, verb: 'archive' | 'unarchive'): Promise<void> {
-  const resp = await apiFetch(`/api/control/panes/${encodeURIComponent(paneId)}/${verb}`, { method: 'POST' });
+  // DESKTOP-REMOTE c2: on a remote session through main, once (C2-5: never retried).
+  const resp = remoteRouteId()
+    ? await remoteResponse(verb, { pane: paneId })
+    : await apiFetch(`/api/control/panes/${encodeURIComponent(paneId)}/${verb}`, { method: 'POST' });
   if (!resp.ok) throw await fail(resp);
 }
 

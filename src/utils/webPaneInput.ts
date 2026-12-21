@@ -13,7 +13,7 @@
 // double-maps every click; sending a CSS max-width instead of the measured rect
 // misses by however much the image was letterboxed.
 
-export type WebPaneInputKind = 'click' | 'key' | 'scroll' | 'move';
+export type WebPaneInputKind = 'click' | 'key' | 'scroll' | 'move' | 'text';
 
 /** The part of a mouse/wheel event this module needs (keeps it testable). */
 export interface PointerLike {
@@ -42,6 +42,7 @@ export interface WebPaneInputParams {
   modifiers?: string[];
   delta_x?: number;
   delta_y?: number;
+  text?: string;
 }
 
 /**
@@ -125,3 +126,38 @@ export function isMuxChord(e: ModifierLike & { key: string }): boolean {
  * socket. One move per window is enough to drive hover states.
  */
 export const MOVE_THROTTLE_MS = 100;
+
+/**
+ * Design 120 S3: the most UTF-8 bytes one kind=text input may carry (the
+ * server's webPaneTextMax). A longer paste goes as several inputs, in order.
+ */
+export const WEBPANE_TEXT_MAX = 4096;
+
+/** Split text into parts of at most max UTF-8 bytes, never inside a character. */
+export function textParts(text: string, max = WEBPANE_TEXT_MAX): string[] {
+  const enc = new TextEncoder();
+  const parts: string[] = [];
+  let cur = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const n = enc.encode(ch).length;
+    if (bytes + n > max && cur !== '') {
+      parts.push(cur);
+      cur = '';
+      bytes = 0;
+    }
+    cur += ch;
+    bytes += n;
+  }
+  if (cur !== '') parts.push(cur);
+  return parts;
+}
+
+/**
+ * Ctrl/Cmd+V (with or without Shift): left to the browser, so its paste event
+ * carries the clipboard text, which then goes as kind=text. Forwarded as a key
+ * it would paste the server-side browser's own (empty) clipboard.
+ */
+export function isPasteChord(e: ModifierLike & { key: string }): boolean {
+  return (!!e.ctrlKey || !!e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v';
+}

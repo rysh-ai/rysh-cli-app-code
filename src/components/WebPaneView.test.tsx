@@ -342,3 +342,71 @@ describe('ServerWebPaneView — control lock header', () => {
     expect(screen.getByRole('img')).toBeTruthy();
   });
 });
+
+// Design 120 S3, web pane typing: text a keyboard cannot send key by key — a
+// paste, a phone keyboard, an IME word — goes as one `webpane_input` kind=text
+// (the server types it at the page's caret, at most 4096 bytes per message).
+// Only while this client holds the control lock.
+describe('ServerWebPaneView — typing text (design 120 S3)', () => {
+  function holdLock() {
+    act(() => {
+      useStore.setState((s) => ({
+        webPaneFrames: { [PANE]: { ...s.webPaneFrames[PANE], controller: 'user:d-1a2b3c4d', watchers: ['d-1a2b3c4d'] } },
+        webPaneControl: { [PANE]: 'user:d-1a2b3c4d' },
+      }));
+    });
+  }
+  function paste(el: HTMLElement, text: string) {
+    fireEvent.paste(el, { clipboardData: { getData: (t: string) => (t === 'text/plain' ? text : '') } });
+  }
+
+  it('a paste types the clipboard text, not a v key', () => {
+    const send = connect();
+    holdLock();
+    const img = renderPane();
+    fireEvent.keyDown(img, { key: 'v', metaKey: true });
+    fireEvent.keyDown(img, { key: 'v', ctrlKey: true });
+    expect(inputs(send)).toEqual([]);
+    paste(img, 'héllo\nworld');
+    expect(inputs(send)).toEqual([{ pane_id: PANE, kind: 'text', text: 'héllo\nworld' }]);
+  });
+
+  it('a long paste goes in parts of at most 4096 bytes, split between characters', () => {
+    const send = connect();
+    holdLock();
+    const img = renderPane();
+    const text = 'é'.repeat(3000); // 6000 bytes of UTF-8
+    paste(img, text);
+    const parts = inputs(send).map((p) => p.text as string);
+    expect(parts.length).toBe(2);
+    for (const p of parts) expect(new TextEncoder().encode(p).length).toBeLessThanOrEqual(4096);
+    expect(parts.join('')).toBe(text);
+  });
+
+  it('the type box sends what the phone keyboard typed, and Enter is its own key', () => {
+    const send = connect();
+    holdLock();
+    renderPane();
+    const box = screen.getByLabelText(/type to the page/i) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'merhaba dünya' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(inputs(send)).toEqual([{ pane_id: PANE, kind: 'text', text: 'merhaba dünya' }]);
+    expect(box.value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: /press enter/i }));
+    expect(inputs(send)[1]).toEqual({ pane_id: PANE, kind: 'key', key: 'Enter', modifiers: [] });
+  });
+
+  it('no type box and no paste while the agent or another viewer drives', () => {
+    const send = connect();
+    act(() => {
+      useStore.setState((s) => ({
+        webPaneFrames: { [PANE]: { ...s.webPaneFrames[PANE], controller: 'agent', watchers: ['d-1a2b3c4d'] } },
+      }));
+    });
+    const img = renderPane();
+    expect(screen.queryByLabelText(/type to the page/i)).toBeNull();
+    paste(img, 'hello');
+    expect(inputs(send)).toEqual([]);
+  });
+});

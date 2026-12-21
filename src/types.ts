@@ -248,7 +248,7 @@ export interface PairingStatusInfo {
   detail?: string;
 }
 
-export type DashboardTab = 'channels' | 'pairings' | 'humanoids' | 'tasks' | 'packages' | 'usage' | 'devices' | 'ports';
+export type DashboardTab = 'channels' | 'pairings' | 'humanoids' | 'tasks' | 'packages' | 'usage' | 'email' | 'insights' | 'devices' | 'ports' | 'issues' | 'lan';
 
 // --- Email client (desktop Gmail-style view over an email humanoid) ---
 // Mirrors the Go msg.EmailSummary / msg.EmailDetail JSON shapes.

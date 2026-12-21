@@ -15,6 +15,8 @@ export interface WorkspaceCallbacks {
   onRestartDaemon: () => Promise<{ success: boolean; error?: string }>
   /** Detach: leave the daemon running and quit the app (state preserved). */
   onDetachSession: () => { success: boolean; error?: string }
+  /** Resolves once the boot has opened (or not) its workspace; the window exists before that (DESKTOP-FIRST-RUN). */
+  whenBooted?: () => Promise<void>
   /** Company Connect (design 037): claim a code (deep link or pasted line) and open its workspace. */
   onConnectCompany?: (link: string) => Promise<{ success: boolean; error?: string }>
   /** S2.3: choose a .ryshconnect file in main's dialog, then claim it like a link. */
@@ -54,7 +56,10 @@ export function registerIpcHandlers(
 
   // ── Workspace Management ──
 
-  ipcMain.handle('get-workspace', () => {
+  ipcMain.handle('get-workspace', async () => {
+    // The renderer shows "starting" until this answers, so it never offers the
+    // welcome screen for a workspace the boot is still opening.
+    await workspaceCallbacks?.whenBooted?.()
     if (!workspaceManager) return null
     const current = workspaceManager.getCurrent()
     return current ? { path: current.path, name: current.name } : null
@@ -135,7 +140,9 @@ export function registerIpcHandlers(
   // ── Web Pane Management ──
 
   ipcMain.handle('web-pane-create', (_event, paneId: string, url: string, profile: string, bounds?: WebPaneBounds, opts?: WebPaneCreateOptions) => {
-    webPaneManager.create(paneId, url, profile, bounds, { meeting: opts?.meeting === true })
+    // DESKTOP-REMOTE c3: `remote` (a route id) makes a remote pane; WebPaneManager.create checks its shape.
+    const remote = typeof opts?.remote === 'string' ? opts.remote : undefined
+    webPaneManager.create(paneId, url, profile, bounds, { meeting: opts?.meeting === true, ...(remote !== undefined ? { remote } : {}) })
     return { success: true }
   })
 

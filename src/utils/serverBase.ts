@@ -1,3 +1,5 @@
+import { getRelayMode } from './relayMode';
+
 // FL-3 (rr-order-211; boat-web out/boat-web-fl3-design.md; security-lead ledger 426): when rysh.ai's /fleet page mounts
 // this bundle for a sandbox's rysh session, it sets a server base first. HTTP calls (apiFetch) then go under `http`,
 // the relay's /api/v1/workspaces/:ws/sandboxes/:id/web/, and the socket dials `wsUrl` with `protocols()`: a fresh
@@ -38,5 +40,6 @@ export function serverBaseFromWindow(): void {
 
 /** C5-IOS door (DB-2): true when the page that mounted the bundle asked for text-only rendering. */
 export function textOnly(): boolean {
-  return current?.textOnly === true;
+  // WEB-FULL a: the relay page shares rysh.ai's origin, so host strings render as text only there too.
+  return current?.textOnly === true || getRelayMode() !== null;
 }

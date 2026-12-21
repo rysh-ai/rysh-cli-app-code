@@ -25,17 +25,33 @@ export function useElectronBridge() {
       if (cfg.enabled) console.log('[electron] Voice enabled:', cfg.provider);
     }).catch(() => { /* ignore */ });
 
-    // Fetch the current workspace (if one was active from a previous session)
+    // Fetch the current workspace (if one was active from a previous session).
+    // Main answers once its boot has opened it, so until then the app shows
+    // "starting" rather than the welcome screen (DESKTOP-FIRST-RUN).
+    useStore.getState().setWorkspaceBooting(true);
     window.electronAPI.workspace.getCurrent().then((ws) => {
       if (ws) {
         useStore.getState().setWorkspace(ws.path, ws.name);
         console.log('[electron] Current workspace:', ws.name);
       }
+    }).catch((err) => {
+      console.warn('[electron] get-workspace failed:', err);
+    }).finally(() => {
+      useStore.getState().setWorkspaceBooting(false);
     });
 
     // Listen for workspace changes from the main process
     window.electronAPI.workspace.onChanged((info) => {
       console.log('[electron] Workspace changed:', info.name, 'port:', info.port);
+
+      // DESKTOP-REMOTE c4 L-7: on a remote session this is an event of THIS Mac's workspace. Keep its name and port
+      // for the way back, but never touch the socket (it is the lan channel) or the remote session. An explicit local
+      // open leaves the remote session first (main sends lan:leave).
+      if (useStore.getState().remoteRoute) {
+        useStore.getState().setWorkspace(info.path, info.name);
+        useStore.setState({ sidecarPort: info.port || null });
+        return;
+      }
 
       // port 0 (+ empty path) is the Detach signal: there is no active session.
       // Disconnect and clear the snapshot so the UI shows the empty state, and
@@ -59,6 +75,9 @@ export function useElectronBridge() {
       }
     });
 
+    // DESKTOP-REMOTE c4 L-3 / L-7: main asks this window to leave the remote session (back to this Mac).
+    const offLeave = window.electronAPI.lan?.onLeave?.(() => useStore.getState().openRemoteRoute(null));
+
     // Listen for web pane status updates from the main process
     window.electronAPI.webPane.onStatusUpdate((status) => {
       useStore.getState().setWebPaneStatus(status);
@@ -67,6 +86,7 @@ export function useElectronBridge() {
     return () => {
       window.electronAPI?.workspace.removeChangedListener();
       window.electronAPI?.webPane.removeStatusListener();
+      offLeave?.();
     };
   }, []);
 }

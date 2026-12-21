@@ -22,6 +22,7 @@ import { SharePanel } from './components/SharePanel';
 import { ContextMenu } from './components/ContextMenu';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ControlDashboard } from './components/ControlDashboard';
+import { PortsFromUrl } from './components/PortsFromUrl';
 import { UntrustedBanner } from './components/UntrustedBanner';
 
 export default function App() {
@@ -39,6 +40,7 @@ export default function App() {
   // Detach). No daemon runs here — the welcome screen is the whole UI. In a
   // plain browser (no electronAPI) there is no workspace concept; skip it.
   const workspacePath = useStore((s) => s.workspacePath);
+  const workspaceBooting = useStore((s) => s.workspaceBooting);
   const showWelcome = !!window.electronAPI && !workspacePath;
 
   // Vertical tab bar (rysh-cli 408a9a8): the tab strip leaves the header and
@@ -66,6 +68,14 @@ export default function App() {
     window.electronAPI.webPane.syncAlive(keep);
   }, [snapshot]);
 
+  if (showWelcome && workspaceBooting) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#1e1e1e] text-sm text-gray-400" role="status">
+        Starting rysh…
+      </div>
+    );
+  }
+
   if (showWelcome) {
     return <WelcomeScreen />;
   }
@@ -91,6 +101,7 @@ export default function App() {
       {/* W5: "agent needs you" notifications in this browser, and the reply a click opens. */}
       <NotifyToggle />
       <PaneReplyFromUrl />
+      <PortsFromUrl />
       <ConnectStatusToast />
       <ContextMenu />
       <ControlDashboard />

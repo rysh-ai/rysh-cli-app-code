@@ -1,9 +1,20 @@
-import { BrowserWindow, WebContentsView, desktopCapturer, dialog, session, webContents } from 'electron'
+import { BrowserWindow, WebContentsView, app, desktopCapturer, dialog, session, webContents } from 'electron'
 import { installMeetingPermissions } from './meetingPermissions'
 import { webPanePermission } from './webPanePermissions'
 import { meetingBrowserUrl, meetingNavigationTarget } from './meetingJoinUrl'
 import { IDENTITY_BUDGET_MS, loadWithIdentity, settleWithin } from './webPaneBootstrap'
 import { loadErrorFor, shouldAutoRetry, type WebPaneLoadError } from './webPaneLoadError'
+import { promises as dns } from 'node:dns'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  REMOTE_REFUSED,
+  installRemoteSession,
+  localAddresses,
+  remotePartition,
+  remoteUrlCheck,
+  type RemoteSessionLike,
+} from './webPaneRemote'
 
 // Web panes render desktop pages at a fixed reference layout width, then scale
 // the whole page (Chromium page-zoom) so that full-width layout fits the pane.
@@ -70,11 +81,28 @@ interface WebPaneEntry {
   // camera/mic/screen share for allowlisted meeting origins. See
   // meetingPermissions.ts.
   meeting: boolean
+  // DESKTOP-REMOTE c3: the route id of the remote session driving this pane, or null for this Mac's own.
+  remote: string | null
+  // Shows a refused remote load in the pane toolbar (set by registerEventHandlers).
+  refuse: (url: string, why: string) => void
+}
+
+/** net::ERR_ACCESS_DENIED: the code a refused remote load is shown with. */
+const ERR_ACCESS_DENIED = -10
+
+/**
+ * This Mac's own partition for a profile. The remote-* names belong to remote panes (DESKTOP-REMOTE c3 R-3), so a
+ * local profile that happens to start with remote- is kept out of them.
+ */
+function localPartition(profile: string): string {
+  return profile.startsWith('remote-') ? `persist:local-${profile}` : `persist:${profile}`
 }
 
 /** Options for create(); absent = a plain web pane. */
 export interface WebPaneCreateOptions {
   meeting?: boolean
+  /** DESKTOP-REMOTE c3: the route id of the remote session that drives this pane (^[0-9a-f]{32}$). */
+  remote?: string
 }
 
 /**
@@ -110,6 +138,8 @@ export class WebPaneManager {
   // meeting — because one partition can host both and Electron keeps a single
   // handler per session.
   private permissionPatchedSessions = new WeakSet<Electron.Session>()
+  // DESKTOP-REMOTE c3: the remote partitions each route opened this run (for Forget).
+  private remotePartitions = new Map<string, Set<string>>()
 
   constructor(window: BrowserWindow) {
     this.window = window
@@ -359,9 +389,19 @@ export class WebPaneManager {
       this.pendingDestroy.delete(paneId)
     }
 
+    // DESKTOP-REMOTE c3 R-3: a pane a remote session drives lives in that route's own partition, never in one of
+    // this Mac's profiles. A malformed route id creates nothing.
+    const remote = opts?.remote !== undefined ? opts.remote : null
+    const remotePart = remote !== null ? remotePartition(remote, partitionName) : null
+    if (remote !== null && remotePart === null) {
+      console.error(`[webPane:${paneId}] refused: a remote pane needs a well-formed route id and profile`)
+      this.destroy(paneId)
+      return
+    }
+
     const existing = this.panes.get(paneId)
     if (existing) {
-      if (existing.profile === partitionName && existing.meeting === meeting) {
+      if (existing.profile === partitionName && existing.meeting === meeting && existing.remote === remote) {
         // Same profile: this is a remount (fullscreen toggle, stack rotation, or
         // cycling away from web mode and back). Re-show the SAME live view
         // (preserving the page, navigation history and session) instead of
@@ -379,12 +419,13 @@ export class WebPaneManager {
         return
       }
       // Different profile (e.g. `##mode new web --profile <other>` rebound this
-      // pane): the partition must change, so tear down the old view and fall
-      // through to build a fresh one against the new persistent partition.
+      // pane), or the pane moved between this Mac and a remote session: the
+      // partition must change, so tear down the old view and fall through to
+      // build a fresh one against the new persistent partition.
       this.destroy(paneId)
     }
 
-    const partition = `persist:${partitionName}`
+    const partition = remotePart ?? localPartition(partitionName)
     const ses = session.fromPartition(partition)
 
     // Present a plain-Chrome identity (UA + Sec-CH-UA brands) on this session so
@@ -392,12 +433,16 @@ export class WebPaneManager {
     // disallowed user agent. Done before the first load; covers OAuth popups too
     // (they share this session).
     this.spoofChromeIdentity(ses)
-    this.installPermissions(ses)
+    // RP-1 / RP-4 / RP-5: a remote partition carries the remote guards and never meetingPermissions.
+    if (remote !== null) this.installRemoteGuards(ses, remote, partition)
+    else this.installPermissions(ses)
     if (meeting) {
       // Zoom and Teams links land on a "launch the app" page in a browser; a
       // meeting pane opens the platform's browser join (meetingJoinUrl.ts).
       url = meetingBrowserUrl(url)
     }
+    // R-1: what a remote pane may load. A refused URL is never loaded; the pane says why.
+    const verdict = remote !== null ? remoteUrlCheck(url, localAddresses()) : null
 
     const view = new WebContentsView({
       webPreferences: {
@@ -431,11 +476,25 @@ export class WebPaneManager {
     if (this.suppressed) view.setVisible(false)
 
     // Store the entry
-    const entry: WebPaneEntry = { view, bounds: defaultBounds, paneId, profile: partitionName, meeting }
+    const entry: WebPaneEntry = {
+      view,
+      bounds: defaultBounds,
+      paneId,
+      profile: partitionName,
+      meeting,
+      remote,
+      refuse: () => {},
+    }
     this.panes.set(paneId, entry)
 
     // Register navigation event handlers
-    this.registerEventHandlers(paneId, view)
+    entry.refuse = this.registerEventHandlers(paneId, view)
+
+    if (remote !== null) {
+      this.loadRemote(entry, url, verdict)
+      console.log(`[webPane] Created remote pane ${paneId} (route ${remote.slice(0, 8)})`)
+      return
+    }
 
     // Apply the deep identity override (UA + navigator.userAgentData via CDP)
     // BEFORE the first real document, THEN load — so that document already
@@ -457,6 +516,88 @@ export class WebPaneManager {
     )
 
     console.log(`[webPane] Created pane ${paneId} → ${url}`)
+  }
+
+  /**
+   * DESKTOP-REMOTE c3: a remote pane's first load. The page is loaded only once the file chooser guard (RP-5) is on;
+   * the view is primed with about:blank and the identity override applied as for any pane.
+   */
+  private loadRemote(entry: WebPaneEntry, url: string, verdict: ReturnType<typeof remoteUrlCheck> | null): void {
+    const contents = entry.view.webContents
+    let guarded = false
+    loadWithIdentity(contents, 'about:blank', async (c) => {
+      await this.applyIdentityOverride(c as Electron.WebContents)
+      guarded = await this.interceptFileChooser(c as Electron.WebContents)
+    }).then(
+      ({ load }) =>
+        load
+          .catch(() => {})
+          .finally(() => {
+            if (contents.isDestroyed()) return
+            if (verdict && !verdict.ok) return entry.refuse(url, verdict.why)
+            if (!guarded) return entry.refuse(url, 'the file chooser guard is not on')
+            contents.loadURL(url).catch((err) => console.error(`[webPane:${entry.paneId}] Failed to load URL:`, err))
+          }),
+      (err) => console.error(`[webPane:${entry.paneId}] Failed to start the remote pane:`, err),
+    )
+    // The file chooser guard lives on the debugger; if it goes, the page goes.
+    contents.debugger.on('detach', () => {
+      if (contents.isDestroyed()) return
+      contents.loadURL('about:blank').catch(() => {})
+      entry.refuse(contents.getURL(), 'the file chooser guard was detached')
+    })
+  }
+
+  /** RP-5: file choosers on a remote pane are intercepted (never shown, nothing picked). True when it is on. */
+  private async interceptFileChooser(contents: Electron.WebContents): Promise<boolean> {
+    try {
+      const dbg = contents.debugger
+      if (!dbg.isAttached()) dbg.attach('1.3')
+      await dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true })
+      return true
+    } catch (err) {
+      console.error('[webPane] file chooser guard (CDP) failed:', err)
+      return false
+    }
+  }
+
+  /** RP-1 / RP-4 / RP-5 on a remote partition, once per session; the partition is remembered for Forget. */
+  private installRemoteGuards(ses: Electron.Session, routeId: string, partition: string): void {
+    if (!this.remotePartitions.has(routeId)) this.remotePartitions.set(routeId, new Set())
+    this.remotePartitions.get(routeId)!.add(partition)
+    if (this.permissionPatchedSessions.has(ses)) return
+    this.permissionPatchedSessions.add(ses)
+    installRemoteSession(ses as unknown as RemoteSessionLike, {
+      local: () => localAddresses(),
+      resolve: async (host) => (await dns.lookup(host, { all: true, verbatim: true })).map((a) => a.address),
+    })
+  }
+
+  /** DESKTOP-REMOTE c3: the route a remote pane was created for, or null for a local pane. */
+  remoteOf(paneId: string): string | null {
+    return this.panes.get(paneId)?.remote ?? null
+  }
+
+  /**
+   * DESKTOP-REMOTE c3: Forget (LAN tab) closes that route's panes and clears its partitions: the ones this run
+   * opened and the ones an earlier run left on disk (userData/Partitions/remote-<route>-*).
+   */
+  async forgetRemote(routeId: string): Promise<void> {
+    if (remotePartition(routeId, 'x') === null) return
+    for (const entry of [...this.panes.values()]) if (entry.remote === routeId) this.destroy(entry.paneId)
+    const names = new Set(this.remotePartitions.get(routeId) ?? [])
+    try {
+      const dir = join(app.getPath('userData'), 'Partitions')
+      for (const d of readdirSync(dir)) if (d.startsWith(`remote-${routeId}-`)) names.add(`persist:${d}`)
+    } catch {
+      /* no partitions on disk yet */
+    }
+    for (const name of names) {
+      const ses = session.fromPartition(name)
+      await ses.clearStorageData().catch(() => {})
+      await ses.clearCache?.().catch(() => {})
+    }
+    this.remotePartitions.delete(routeId)
   }
 
   /**
@@ -656,6 +797,10 @@ export class WebPaneManager {
   navigate(paneId: string, url: string): void {
     const entry = this.panes.get(paneId)
     if (!entry) return
+    if (entry.remote !== null) {
+      const verdict = remoteUrlCheck(url, localAddresses())
+      if (!verdict.ok) return entry.refuse(url, verdict.why)
+    }
 
     entry.view.webContents.loadURL(url).catch((err) => {
       console.error(`[webPane:${paneId}] Navigation failed:`, err)
@@ -940,7 +1085,7 @@ export class WebPaneManager {
    */
   async importCookies(profile: string, cookies: ImportCookie[]): Promise<{ set: number; failed: number }> {
     const partitionName = profile && profile.trim() !== '' ? profile : 'default'
-    const ses = session.fromPartition(`persist:${partitionName}`)
+    const ses = session.fromPartition(localPartition(partitionName))
     // Ensure the plain-Chrome identity spoof is registered on this session even
     // if no pane has been created on it yet (idempotent).
     this.spoofChromeIdentity(ses)
@@ -1012,7 +1157,7 @@ export class WebPaneManager {
   /**
    * Register navigation event handlers for status updates.
    */
-  private registerEventHandlers(paneId: string, view: WebContentsView): void {
+  private registerEventHandlers(paneId: string, view: WebContentsView): (url: string, why: string) => void {
     const contents = view.webContents
     // The main frame's last failure, and the URL already retried once since the
     // last committed navigation (webPaneLoadError.ts).
@@ -1058,6 +1203,16 @@ export class WebPaneManager {
       console.log(`[webPane:${paneId}] meeting pane: ${details.url} → browser join ${target}`)
       contents.loadURL(target).catch(() => { /* reported by did-fail-load */ })
     }
+    // DESKTOP-REMOTE c3 R-1: a remote pane never navigates or is redirected to a refused page.
+    const remoteGuard = (details: Electron.Event<{ url: string; isMainFrame: boolean }>): void => {
+      if (this.panes.get(paneId)?.remote == null) return
+      const verdict = remoteUrlCheck(details.url, localAddresses())
+      if (verdict.ok) return
+      details.preventDefault()
+      refuse(details.url, verdict.why)
+    }
+    contents.on('will-navigate', remoteGuard)
+    contents.on('will-redirect', remoteGuard)
     contents.on('will-navigate', toBrowserJoin)
     contents.on('will-redirect', toBrowserJoin)
     contents.on('did-finish-load', applyZoom)
@@ -1096,6 +1251,15 @@ export class WebPaneManager {
     //    'background-tab') stay inside the pane so we don't spawn stray windows.
     contents.setWindowOpenHandler((details) => {
       const { url, disposition } = details
+      // DESKTOP-REMOTE c3 PW-1 (17083): a remote pane opens no child window. A child would sit outside the pane's
+      // R-1 navigation guard and the CDP file chooser intercept, so an R-1 popup loads in the pane itself instead
+      // (sign-in popups that need window.opener do not work on a remote pane) and a refused one loads nowhere.
+      if (this.panes.get(paneId)?.remote != null) {
+        const verdict = remoteUrlCheck(url, localAddresses())
+        if (!verdict.ok) refuse(url, verdict.why)
+        else contents.loadURL(url).catch(() => { /* reported by did-fail-load */ })
+        return { action: 'deny' }
+      }
       if (disposition === 'new-window' || disposition === 'other') {
         return {
           action: 'allow',
@@ -1145,6 +1309,14 @@ export class WebPaneManager {
       child.webContents.on('did-create-window', (grandchild) => this.presentChildWindow(grandchild))
       child.on('closed', emitStatus)
     })
+
+    // A refused remote load, shown like a failed one until the next navigation commits.
+    const refuse = (url: string, why: string): void => {
+      console.warn(`[webPane:${paneId}] remote pane refused ${why}`)
+      loadError = { code: ERR_ACCESS_DENIED, description: `${REMOTE_REFUSED}: ${why}`, url }
+      emitStatus()
+    }
+    return refuse
   }
 
   /**

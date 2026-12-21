@@ -12,6 +12,9 @@ const ALLOWED: Record<string, string[]> = {
   'artifactBelt.ts:onBeforeRequest': ['the app window default session: the subframe belt, the only one'],
   'controlSecret.ts:onBeforeSendHeaders': ['the app window default session: the control secret, the only one'],
   'webPaneManager.ts:onBeforeSendHeaders': ['web pane partition sessions only (session.fromPartition), never the app session'],
+  'webPaneRemote.ts:onBeforeRequest': [
+    'remote web pane partitions only (persist:remote-<route>-<profile>, installRemoteSession once per session; DESKTOP-REMOTE c3 RP-1, security-lead-rysh-code 17092), never the app session or a local partition',
+  ],
 }
 
 const SITE = /\.webRequest\s*\.\s*(on[A-Za-z]+)\s*\(/g

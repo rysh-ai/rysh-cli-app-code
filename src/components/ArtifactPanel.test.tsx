@@ -177,3 +177,25 @@ describe('artifact_open from the socket', () => {
     expect(handleArtifactMessage({ type: 'web_activate', data: { pane_id: 'p1' } })).toBe(false);
   });
 });
+
+// MCP-APPS (T3-REST G6): the panel's second view lists the MCP Apps; an app renders in its own frame type
+// (McpAppFrame, sandbox="allow-scripts"), never in the artifact frame, which keeps sandbox="" (CW-CL-4a).
+describe('ArtifactPanel MCP apps view', () => {
+  it('switches to the MCP apps list and back to the artifacts', async () => {
+    apiFetch.mockImplementation(async (path: string) =>
+      path === '/api/control/mcp-apps'
+        ? json({ apps: [{ server: 'charts', tool: 'show_chart', resource: 'ui://charts/main' }] })
+        : json({ artifacts: [{ name: 'report.html', size: 10, mtime: '2026-11-22T17:00:00Z' }] })
+    );
+    render(<ArtifactPanel paneId="p1" />);
+    expect(await screen.findByText('report.html')).toBeTruthy();
+    const tab = screen.getByRole('button', { name: /mcp apps/i });
+    expect(tab.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(tab);
+    expect(await screen.findByText('charts/show_chart')).toBeTruthy();
+    expect(tab.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByText('report.html')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^artifacts$/i }));
+    expect(await screen.findByText('report.html')).toBeTruthy();
+  });
+});

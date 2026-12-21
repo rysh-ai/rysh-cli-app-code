@@ -112,6 +112,7 @@ export function Header() {
  */
 function Toolbar() {
   const showAgentPanel = useStore((s) => s.showAgentPanel);
+  const remote = useStore((s) => s.remoteRoute !== null);
   const showHumanoidPanel = useStore((s) => s.showHumanoidPanel);
   const showSharePanel = useStore((s) => s.showSharePanel);
   const showDashboard = useStore((s) => s.showDashboard);
@@ -149,6 +150,11 @@ function Toolbar() {
   // the app. Reattach later by reopening the same workspace + session in the
   // picker. Electron-only. The app quits, so no post-call UI update is needed.
   function detachSession() {
+    // DESKTOP-REMOTE c4 L-3: on a remote session Detach leaves it (back to this Mac); this Mac's daemon is untouched.
+    if (useStore.getState().remoteRoute) {
+      useStore.getState().openRemoteRoute(null);
+      return;
+    }
     window.electronAPI?.detachSession?.();
   }
 
@@ -272,7 +278,8 @@ function Toolbar() {
         </span>
       )}
       {/* Restart daemon (swaps in a freshly built sidecar). Electron only. */}
-      {!!window.electronAPI?.restartDaemon && (
+      {/* DESKTOP-REMOTE c4 L-2: not on a remote session (it would restart THIS Mac's daemon). */}
+      {!!window.electronAPI?.restartDaemon && !remote && (
         <span
           onClick={restartDaemon}
           title="Restart daemon — reload the freshly built daemon binary (restarts the backend)"

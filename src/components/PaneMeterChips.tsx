@@ -1,4 +1,4 @@
-import { BUDGET_WARN_PCT, costLabel, hasMeter, limitLabel, paneMeter, shortTokens } from '../utils/paneMeter';
+import { BUDGET_WARN_PCT, costLabel, hasMeter, limitLabel, paneMeter, shortTokens, windowText } from '../utils/paneMeter';
 
 // SC-E6: context fill, cost today, budget and limit reset in the pane title bar, from the pane's meter.* meta
 // (rysh-cli docs/pane-meter.md). Shows nothing until the ledger has written a key.
@@ -7,6 +7,7 @@ export function PaneMeterChips({ meta }: { meta?: Record<string, string> }) {
   if (!hasMeter(m)) return null;
   const chip = 'px-1 rounded text-[10px] whitespace-nowrap';
   const limit = limitLabel(m);
+  const windowChip = limit ? '' : windowText(m); // a hit wins over a reading
   return (
     <span className="flex items-center gap-1" data-testid="pane-meter">
       {m.contextPct !== undefined ? (
@@ -47,6 +48,15 @@ export function PaneMeterChips({ meta }: { meta?: Record<string, string> }) {
           title={`${m.limitVendor} usage limit${m.limitResetAt !== undefined ? `; resets ${new Date(m.limitResetAt).toISOString()}` : ''}`}
         >
           {limit}
+        </span>
+      )}
+      {windowChip && (
+        <span
+          className={`${chip} ${m.windowPct !== undefined && m.windowPct >= 90 ? 'bg-[#5f2f00] text-[#ffaf5f]' : 'bg-[#2a2a2a] text-[#bcbcbc]'}`}
+          title="Subscription window used, from the CLI's own records (Codex); not a limit hit"
+          data-testid="pane-meter-window"
+        >
+          {windowChip}
         </span>
       )}
     </span>

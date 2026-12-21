@@ -159,6 +159,14 @@ const PREDICTIVE_ECHO_ENABLED: boolean = false;
 // Per-pane content/VT accumulated client-side from the content-plane streams
 // (?stream=1): the layout-only snapshot omits these, so the renderer rehydrates
 // panes from these maps before display.
+// Design 147 slice c1 DESKTOP-REMOTE: a paired lan door this app drives instead of its local sidecar. The renderer
+// keeps the route id only (L-4); main holds the pin and token.
+export interface RemoteRoute {
+  id: string;
+  session: string;
+  host: string;
+}
+
 export type PaneContentBuf = {
   output: string; aiOutput: string; ryshOutput: string; chatOutput: string; externalOutput: string;
   // Live buffers for dynamic per-humanoid modes, keyed by mode (humanoid) name,
@@ -509,6 +517,8 @@ interface AppStore {
 
   // Electron state
   sidecarPort: number | null;
+  // DESKTOP-REMOTE: set = the session shown is the daemon behind this paired lan door, not the local sidecar.
+  remoteRoute: RemoteRoute | null;
   /**
    * Increments on every WebSocket open. Panes report their size to the daemon
    * as a per-connection CLAIM (the daemon sizes a pane's PTY to the smallest
@@ -522,11 +532,16 @@ interface AppStore {
   // Workspace state
   workspacePath: string | null;
   workspaceName: string | null;
+  /** Desktop: main is still opening the boot workspace (the window shows before it, DESKTOP-FIRST-RUN). */
+  workspaceBooting: boolean;
 
   // Actions
   setSnapshot: (s: WorkspaceSnapshot, layoutOnly?: boolean) => void;
   setConnected: (c: boolean) => void;
   setWs: (ws: WebSocket | null) => void;
+  // DESKTOP-REMOTE: drive the daemon behind a paired lan door (null = back to the local sidecar). The current
+  // socket closes and its view clears; useWebSocket reconnects to whichever is set.
+  openRemoteRoute: (route: RemoteRoute | null) => void;
   // Drop the active session: close the socket and clear the snapshot/port so the
   // UI shows the empty "no active session" state (used by Detach Session).
   clearSession: () => void;
@@ -623,6 +638,7 @@ interface AppStore {
   setSidecarPort: (port: number) => void;
   bumpWsEpoch: () => void;
   setWorkspace: (path: string | null, name: string | null) => void;
+  setWorkspaceBooting: (booting: boolean) => void;
   getEffectiveActivePaneID: () => string;
 }
 
@@ -701,9 +717,11 @@ export const useStore = create<AppStore>((set, get) => ({
   voiceState: 'idle',
   voiceError: null,
   sidecarPort: null,
+  remoteRoute: null,
   wsEpoch: 0,
   workspacePath: null,
   workspaceName: null,
+  workspaceBooting: false,
 
   // Actions
   setSnapshot: (incoming, layoutOnly) => {
@@ -875,7 +893,21 @@ export const useStore = create<AppStore>((set, get) => ({
 
   setConnected: (c) => set({ connected: c }),
   setWs: (ws) => set({ ws }),
+  openRemoteRoute: (route) => {
+    // DESKTOP-REMOTE c4 L-1: main learns which route this window shows (by id; main reads the rest from the door).
+    void Promise.resolve(window.electronAPI?.lan?.active?.(route ? route.id : null)).catch(() => { /* main refuses an unknown id */ });
+    const ws = get().ws;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    set({ remoteRoute: route, snapshot: null, connected: false, ws: null, focusedPaneID: null, followDaemonUntil: 0 });
+  },
   clearSession: () => {
+    if (get().remoteRoute) void Promise.resolve(window.electronAPI?.lan?.active?.(null)).catch(() => { /* nothing to clear */ });
     const ws = get().ws;
     if (ws) {
       try {
@@ -891,6 +923,7 @@ export const useStore = create<AppStore>((set, get) => ({
       connected: false,
       ws: null,
       sidecarPort: null,
+      remoteRoute: null,
       // The focused pane belonged to the session we just dropped; the next
       // session seeds focus from its own first snapshot.
       focusedPaneID: null,
@@ -1371,6 +1404,7 @@ export const useStore = create<AppStore>((set, get) => ({
   bumpWsEpoch: () => set((s) => ({ wsEpoch: s.wsEpoch + 1 })),
 
   setWorkspace: (path, name) => set({ workspacePath: path, workspaceName: name }),
+  setWorkspaceBooting: (booting) => set({ workspaceBooting: booting }),
 
   getEffectiveActivePaneID: () => {
     const { focusedPaneID, snapshot } = get();

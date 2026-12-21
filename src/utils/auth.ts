@@ -1,4 +1,6 @@
 import { getServerBase } from './serverBase';
+import { getRelayMode, relayApiUrl, relayFetch } from './relayMode';
+import { remoteFetchBlocked, remoteNotAvailable } from './lanRest';
 // Browser-mode login for the rysh web server.
 //
 // The server (rysh-cli internal/web) takes one credential: the username/
@@ -39,6 +41,9 @@ export function apiBase(): string {
   // FL-3: mounted by rysh.ai's /fleet page, the bundle talks to the sandbox relay, not the page path.
   const server = getServerBase();
   if (server) return server.http;
+  // WEB-FULL a: under rysh.ai/relay/ every call goes framed to the owner's relay API (relayMode.ts).
+  const relay = getRelayMode();
+  if (relay) return relayApiUrl(relay.shareId) + '/';
   let base = window.location.pathname.replace(/mobile\/?$/, '');
   if (!base.endsWith('/')) base += '/';
   return base;
@@ -82,6 +87,10 @@ export const TOKEN_SUBPROTOCOL = 'rysh-auth';
  * rewrites them onto apiBase().
  */
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  // DESKTOP-REMOTE c2 (DR-5): on a remote session no path reaches this Mac; routed calls use lanRest.remoteOp.
+  if (remoteFetchBlocked()) return remoteNotAvailable();
+  // WEB-FULL a: one framed call with the rysh.ai session; the stored login token is never sent.
+  if (getRelayMode()) return relayFetch(path, init);
   const url = apiBase() + path.replace(/^\//, '');
   const headers = new Headers(init.headers || {});
   const server = getServerBase();

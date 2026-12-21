@@ -1,4 +1,5 @@
 import { sendCommand } from '../utils/commands';
+import { remoteFetchBlocked } from '../utils/lanRest';
 
 // The meeting pane contract, daemon → app (design 043 §"Pane contract").
 //
@@ -90,7 +91,8 @@ export function validMeetingId(id: string): boolean {
 
 /** True when this app can open a local meeting report (the desktop app, not the browser UI). */
 export function canOpenMeetingReport(): boolean {
-  return typeof window !== 'undefined' && typeof window.electronAPI?.openMeetingReport === 'function';
+  // DESKTOP-REMOTE c2 (DR-5): on a remote session the report path is on the other machine.
+  return typeof window !== 'undefined' && typeof window.electronAPI?.openMeetingReport === 'function' && !remoteFetchBlocked();
 }
 
 /**

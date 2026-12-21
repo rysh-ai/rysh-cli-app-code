@@ -1,4 +1,5 @@
 import { apiFetch } from './auth';
+import { remoteResponse, remoteRouteId } from './lanRest';
 import { isArtifactName } from './artifactDoc';
 
 // E7-ART: the daemon's artifact API (rysh-cli e7-art) and the `artifact_open` socket push.
@@ -30,7 +31,10 @@ async function bridged<T>(r: Promise<Bridged>): Promise<T> {
 }
 
 async function getJSON<T>(path: string): Promise<T> {
-  const res = await apiFetch(path);
+  return readJSON<T>(await apiFetch(path));
+}
+
+async function readJSON<T>(res: Response): Promise<T> {
   let body: unknown = null;
   try {
     body = await res.json();
@@ -47,7 +51,10 @@ async function getJSON<T>(path: string): Promise<T> {
 /** The pane's artifacts; entries whose name fails the pattern are dropped. */
 export async function listArtifacts(paneId: string): Promise<ArtifactEntry[]> {
   const b = bridge();
-  const r = b
+  // DESKTOP-REMOTE c2: a remote session's artifacts come from its daemon through main, never this Mac's.
+  const r = remoteRouteId()
+    ? await readJSON<{ artifacts?: unknown }>(await remoteResponse('artifacts', { pane: paneId }))
+    : b
     ? await bridged<{ artifacts?: unknown }>(b.list(paneId))
     : await getJSON<{ artifacts?: unknown }>(`/api/panes/${encodeURIComponent(paneId)}/artifacts`);
   const list = Array.isArray(r?.artifacts) ? r.artifacts : [];
@@ -60,7 +67,9 @@ export async function listArtifacts(paneId: string): Promise<ArtifactEntry[]> {
 export async function getArtifact(paneId: string, name: string): Promise<ArtifactDoc> {
   if (!isArtifactName(name)) throw new Error('invalid artifact name');
   const b = bridge();
-  const r = b
+  const r = remoteRouteId()
+    ? await readJSON<Partial<ArtifactDoc>>(await remoteResponse('artifact', { pane: paneId, name }))
+    : b
     ? await bridged<Partial<ArtifactDoc>>(b.get(paneId, name))
     : await getJSON<Partial<ArtifactDoc>>(`/api/panes/${encodeURIComponent(paneId)}/artifacts/${name}`);
   if (!r || r.name !== name) throw new Error('the reply is for a different artifact name');

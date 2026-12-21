@@ -15,12 +15,14 @@ import {
   reviewApprove,
   reviewPlan,
   reviewSend,
+  reviewStack,
   type ApproveReply,
   type DiffFileReply,
   type DiffFilesReply,
   type DiffHunk,
   type DiffLine,
   type ReviewComment,
+  type ReviewStack,
 } from '../utils/diffApi';
 
 // Sprint 0.2.20 G3a panel part 1: a read-only review of a pane's worktree
@@ -101,7 +103,9 @@ export function DiffPanel({ paneId, onClose }: { paneId: string; onClose?: () =>
   const [draft, setDraft] = useState<{ path: string; line: number; side: 'old' | 'new'; body: string; blocking?: boolean } | null>(null);
   // SC-C2: the PR / merge section opens on demand (its pr_status read starts the daemon's GitHub watch).
   const [showMerge, setShowMerge] = useState(false);
-  const [approveForm, setApproveForm] = useState<{ title: string; body: string; branch: string; pr_base: string; draft: boolean } | null>(null);
+  const [approveForm, setApproveForm] = useState<{ title: string; body: string; branch: string; pr_base: string; draft: boolean; parent_pane: string } | null>(null);
+  // STACKED-PR: the open reviews this pane can stack on, read when the form opens.
+  const [stack, setStack] = useState<ReviewStack | null>(null);
   const [approved, setApproved] = useState<ApproveReply | null>(null);
   const [planHost, setPlanHost] = useState('github.com');
   // review_approve answers once, at the end; if the panel stops waiting the
@@ -456,7 +460,16 @@ export function DiffPanel({ paneId, onClose }: { paneId: string; onClose?: () =>
             and the daemon refuses a second approve on its own. */}
         <button
           type="button"
-          onClick={() => setApproveForm(approveForm ? null : { title: '', body: '', branch: '', pr_base: '', draft: false })}
+          onClick={() => {
+            if (approveForm) {
+              setApproveForm(null);
+              return;
+            }
+            setApproveForm({ title: '', body: '', branch: '', pr_base: '', draft: false, parent_pane: '' });
+            setStack(null);
+            // A failed read leaves a plain approve: no stack to offer.
+            reviewStack(paneId).then(setStack, () => setStack(null));
+          }}
           className="rounded bg-[#005f00] px-2 text-white hover:bg-[#007f00] disabled:opacity-40"
         >
           Approve…
@@ -485,8 +498,31 @@ export function DiffPanel({ paneId, onClose }: { paneId: string; onClose?: () =>
           <textarea aria-label="Body" placeholder="Description (optional)" value={approveForm.body} onChange={(e) => setApproveForm({ ...approveForm, body: e.target.value })} rows={2} className="bg-[#111] px-2 py-0.5 outline-none" />
           <span className="flex gap-1">
             <input aria-label="Branch" placeholder="branch (default: current)" value={approveForm.branch} onChange={(e) => setApproveForm({ ...approveForm, branch: e.target.value })} className="min-w-0 flex-1 bg-[#111] px-2 py-0.5 outline-none" />
-            <input aria-label="Base" placeholder="PR base (default: review base)" value={approveForm.pr_base} onChange={(e) => setApproveForm({ ...approveForm, pr_base: e.target.value })} className="min-w-0 flex-1 bg-[#111] px-2 py-0.5 outline-none" />
+            <input aria-label="Base" placeholder="PR base (default: review base)" disabled={approveForm.parent_pane !== ''} value={approveForm.parent_pane ? '' : approveForm.pr_base} onChange={(e) => setApproveForm({ ...approveForm, pr_base: e.target.value })} className="min-w-0 flex-1 bg-[#111] px-2 py-0.5 outline-none disabled:opacity-40" />
           </span>
+          <label className="flex items-center gap-1">
+            Stack on
+            <select aria-label="Stack on" value={approveForm.parent_pane} onChange={(e) => setApproveForm({ ...approveForm, parent_pane: e.target.value })} className="min-w-0 flex-1 bg-[#111] px-1 py-0.5 outline-none">
+              <option value="">No stack (the PR base above)</option>
+              {(stack?.candidates ?? []).map((c) => (
+                <option key={c.pane_id} value={c.pane_id}>
+                  #{c.pr} {c.branch}
+                  {c.name ? ` (${c.name})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          {stack && (stack.parent || stack.children.length > 0 || stack.line) && (
+            <section aria-label="Review stack" className="text-[#a8a8a8]">
+              {stack.parent && (
+                <div>
+                  Stacked on #{stack.parent.pr} {stack.parent.name ?? ''} ({stack.parent.branch})
+                </div>
+              )}
+              {stack.children.length > 0 && <div>Stacked on this: {stack.children.map((c) => `#${c.pr} ${c.name ?? c.branch}`).join(', ')}</div>}
+              {stack.line && <div>{stack.line}</div>}
+            </section>
+          )}
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={approveForm.draft} onChange={(e) => setApproveForm({ ...approveForm, draft: e.target.checked })} />
             Draft
@@ -496,7 +532,14 @@ export function DiffPanel({ paneId, onClose }: { paneId: string; onClose?: () =>
             disabled={approveForm.title.trim() === '' || !list}
             onClick={async () => {
               const f = approveForm;
-              const req = { title: f.title, body: f.body, branch: f.branch, pr_base: f.pr_base, draft: f.draft };
+              const req = {
+                title: f.title,
+                body: f.body,
+                branch: f.branch,
+                pr_base: f.parent_pane ? '' : f.pr_base,
+                draft: f.draft,
+                ...(f.parent_pane ? { parent_pane: f.parent_pane } : {}),
+              };
               setWriteError('');
               setNotice('');
               // First the daemon's plan (read-only): what approve would commit and
@@ -514,7 +557,7 @@ export function DiffPanel({ paneId, onClose }: { paneId: string; onClose?: () =>
               const what = `${p.files} changed file${p.files === 1 ? '' : 's'}${p.untracked ? `, including ${p.untracked} untracked` : ''}`;
               const target = `${p.remote}${p.host ? ` (${p.host})` : ' (a local path)'}`;
               ask(
-                `Commit this worktree${where}: ${what}, push ${p.branch} to ${target} and open a ${f.draft ? 'draft ' : ''}pull request against ${p.base} on GitHub? ` +
+                `Commit this worktree${where}: ${what}, push ${p.branch} to ${target} and open a ${f.draft ? 'draft ' : ''}pull request against ${p.base}${p.parent_pr ? `, stacked on #${p.parent_pr}` : ''} on GitHub? ` +
                   `The push uses this machine's git credentials (ssh agent / keychain); the pull request uses the daemon's GitHub token.`,
                 async () => {
                   setApproveForm(null);

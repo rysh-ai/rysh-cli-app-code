@@ -21,10 +21,12 @@ import {
 import type { TabSnapshot, PaneSnapshot, InputMode } from './types';
 import { UntrustedBanner } from './components/UntrustedBanner';
 import { TaskBoard } from './taskboard/TaskBoard';
+import { PortsFromUrl } from './components/PortsFromUrl';
 import { MergeSection } from './components/MergeSection';
 import { PaneModelPicker } from './components/PaneModelPicker';
 import { ArchivedPanes } from './components/ArchivedPanes';
 import { archivePane } from './utils/archiveApi';
+import { readMobileLink } from './utils/mobileLink';
 import type { WorkspaceAction } from './taskboard/workspace';
 
 // C5-REMOTE W4 (cli-core + security-lead ledger 484, 11-22): from the phone, a task workspace can be made (new) and
@@ -187,6 +189,8 @@ export default function MobileApp() {
       {/* W5: "agent needs you" notifications in this browser, and the reply a click opens. */}
       <NotifyToggle />
       <PaneReplyFromUrl />
+      {/* PREVIEW a: the phone entry #ports?preview=<port> (token-free; the phone opens its own forward). */}
+      <PortsFromUrl />
     </>
   );
 }
@@ -208,6 +212,11 @@ function MobileScreens() {
   const [view, setView] = useState<View>('tabs');
   const [selectedTabId, setSelectedTabId] = useState('');
   const [selectedPaneId, setSelectedPaneId] = useState('');
+  // PHONE-REVIEW (rysh-mobile design R2): a /mobile?pane=<id>[&review=1] link from the phone app opens that pane (and its
+  // Review strip) once, when the first snapshot holding it arrives; the query is then dropped so a reload does not
+  // reopen it. reviewFromLink names the pane whose strip opens; it is cleared when another pane is opened.
+  const [linkDone, setLinkDone] = useState(false);
+  const [reviewFromLink, setReviewFromLink] = useState('');
   // File browser overlay (pane screen 📁 button), keyed off the open pane.
   const [showFiles, setShowFiles] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
@@ -234,6 +243,23 @@ function MobileScreens() {
     }
   }, [snapshot, view, selectedTabId, selectedPaneId, tabs]);
 
+  useEffect(() => {
+    if (linkDone || !snapshot) return;
+    setLinkDone(true);
+    const link = readMobileLink(window.location.search, tabs);
+    if (window.location.search) window.history.replaceState(window.history.state, '', window.location.pathname);
+    if (!link) return;
+    // As openPane: line up the daemon's tab and pane, so input goes to the pane on screen.
+    const idx = tabs.findIndex((x) => x.id === link.tabId);
+    if (idx >= 0) sendCommand('focus_tab_index', { index: idx });
+    sendCommand('focus_pane_by_id', { id: link.paneId });
+    useStore.getState().focusPane(link.paneId);
+    setSelectedTabId(link.tabId);
+    setSelectedPaneId(link.paneId);
+    setReviewFromLink(link.review ? link.paneId : '');
+    setView('pane');
+  }, [linkDone, snapshot, tabs]);
+
   function openTab(t: TabSnapshot) {
     const idx = tabs.findIndex((x) => x.id === t.id);
     if (idx >= 0) sendCommand('focus_tab_index', { index: idx });
@@ -252,6 +278,7 @@ function MobileScreens() {
     // focus_tab_index just armed (this tap is the newer, more specific intent).
     useStore.getState().focusPane(paneId);
     setSelectedPaneId(paneId);
+    setReviewFromLink('');
     setShowFiles(false);
     setView('pane');
   }
@@ -389,6 +416,7 @@ function MobileScreens() {
                     inputMode={inputMode}
                     pipelineActive={pipelineActive}
                     conversationMessages={conv}
+                    initialReviewOpen={reviewFromLink === rp.id}
                   />
                 </MobileUIContext.Provider>
               );

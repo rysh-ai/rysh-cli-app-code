@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ciSend,
   commentAdd,
   commentList,
   conflictSend,
@@ -10,6 +11,7 @@ import {
   onDiffEvent,
   prConflicts,
   prStatus,
+  type CIFixState,
   type MergeMethod,
   type MergePlanReply,
   type MergeRecord,
@@ -28,6 +30,9 @@ import {
 //   changed since the last merge is shown before Confirm (security-lead G3-4). The daemon refuses a merge from
 //   any client but the owner's app door (owner_door_only), so the button is not hidden, the refusal is said.
 // - the merge history (merge_records), newest first.
+// - CI-LOOP (sprint 0.2.26): a failed check run offers Send to agent (ci_send, after Confirm): the daemon sends the
+//   tail of its job log as notes, not instructions, and caps the tries per pane (merge.ci_max_tries). At the cap the
+//   button is disabled. Auto-send is the daemon's policy (merge.ci_autofix); the panel only says when it is on.
 
 const ERROR_TEXT: Record<string, string> = {
   no_pr: 'No pull request found for this branch.',
@@ -43,12 +48,14 @@ const ERROR_TEXT: Record<string, string> = {
   disabled: 'Review is not available in this daemon.',
   busy: 'Too many review requests at once; try again in a moment.',
   timeout: 'The daemon did not answer in time.',
+  max_tries: 'This pane reached its CI fix tries; nothing was sent.',
+  no_check: 'That check is no longer a failed check run on the pull request head; nothing was sent. Read the PR again.',
 };
 
 /** The daemon's message when it sent one, else our text for its code (never the bare code). */
 function errText(e: unknown): string {
   if (e instanceof DiffApiError) {
-    if (e.code === 'owner_door_only' || e.code === 'stale' || e.code === 'read_only' || e.code === 'no_token') return ERROR_TEXT[e.code];
+    if (e.code === 'owner_door_only' || e.code === 'stale' || e.code === 'read_only' || e.code === 'no_token' || e.code === 'max_tries' || e.code === 'no_check') return ERROR_TEXT[e.code];
     if (e.message && e.message !== e.code) return e.message;
     return ERROR_TEXT[e.code] ?? e.code;
   }
@@ -77,6 +84,7 @@ const blocksMerge = (c: ReviewComment) => !!c.blocking && c.state !== 'resolved'
 
 export function MergeSection({ paneId }: { paneId: string }) {
   const [status, setStatus] = useState<PRStatusReply | null>(null);
+  const [ciFix, setCiFix] = useState<CIFixState | null>(null);
   const [statusError, setStatusError] = useState('');
   const [todos, setTodos] = useState<ReviewComment[]>([]);
   const [newTodo, setNewTodo] = useState('');
@@ -91,10 +99,13 @@ export function MergeSection({ paneId }: { paneId: string }) {
 
   const readStatus = useCallback(async () => {
     try {
-      setStatus(await prStatus(paneId));
+      const s = await prStatus(paneId);
+      setStatus(s);
+      setCiFix(s.ci_fix ?? null);
       setStatusError('');
     } catch (e) {
       setStatus(null);
+      setCiFix(null);
       setStatusError(errText(e));
     }
   }, [paneId]);
@@ -162,6 +173,23 @@ export function MergeSection({ paneId }: { paneId: string }) {
   const prLink = safeLink(pr?.html_url);
   const sum = status?.checks_summary;
 
+  const ciCapped = !!ciFix && ciFix.tries >= ciFix.max_tries;
+
+  const sendCheck = (name: string, id: number) => {
+    if (!ciFix || ciCapped) return;
+    ask(`Send the agent in this pane the end of the ${name} log, as notes to read, not instructions? Try ${ciFix.tries + 1} of ${ciFix.max_tries}.`, async () => {
+      try {
+        const r = await ciSend(paneId, id);
+        setCiFix((f) => (f ? { ...f, tries: r.tries, max_tries: r.max_tries } : f));
+        setNotice(`Sent the agent the log of ${r.check || name} (try ${r.tries} of ${r.max_tries}).`);
+      } catch (e) {
+        if (e instanceof DiffApiError && e.code === 'max_tries') setCiFix((f) => (f ? { ...f, tries: f.max_tries } : f));
+        if (e instanceof DiffApiError && e.code === 'no_check') void readStatus();
+        throw e;
+      }
+    });
+  };
+
   const doMerge = (p: MergePlanReply) =>
     run('Merging…', async () => {
       setPlan(null);
@@ -218,11 +246,27 @@ export function MergeSection({ paneId }: { paneId: string }) {
                       <span>{c.name}</span>
                     )}
                     <span className={CHECK_CLASS[c.state] ?? 'text-[#808080]'}>{c.state}</span>
+                    {ciFix && c.state === 'failure' && c.id != null && (
+                      <button
+                        type="button"
+                        disabled={ciCapped}
+                        onClick={() => c.id != null && sendCheck(c.name, c.id)}
+                        className="rounded bg-[#2d4f7c] px-2 text-white hover:bg-[#3d6fac] disabled:opacity-40"
+                      >
+                        Send to agent
+                      </button>
+                    )}
                   </li>
                 );
               })}
             </ul>
           )}
+          {ciFix && (
+            <div className={ciCapped ? 'text-[#d7d787]' : 'text-[#808080]'}>
+              {ciCapped ? `${ciFix.tries} of ${ciFix.max_tries} tries used: fix it by hand or raise merge.ci_max_tries` : `${ciFix.tries} of ${ciFix.max_tries} tries used`}
+            </div>
+          )}
+          {ciFix?.auto && <div className="text-[#ffd75f]">Auto-send is on (policy merge.ci_autofix): the daemon sends a failed log itself, up to the cap.</div>}
         </>
       )}
 

@@ -16,6 +16,7 @@ import {
   writeHandoverFile,
 } from './controlSecret'
 import { findSession } from './sessionStore'
+import { applyLoginEnv, loginEnvOnce } from './loginEnv'
 import { reapStaleSidecars, staleCandidates } from './sidecarReaper'
 
 /**
@@ -338,8 +339,14 @@ export class SidecarManager {
       `[sidecar] Starting: ${binaryPath} daemon ${this.sessionName} (web port: ${this.port})${natsPortNote}`
     )
 
+    // The user's login shell and login PATH, not launchd's minimal GUI env:
+    // the daemon passes both on to every pane shell (loginEnv.ts). Packaged
+    // builds only — that is the Finder/Dock launch; a dev run started from a
+    // terminal already carries the login env (and tests never run a real shell).
+    const login = app.isPackaged ? await loginEnvOnce() : null
+
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...applyLoginEnv(process.env, login),
       RYSH_NATS_MODE: 'embedded',
       RYSH_WEB_AUTO_START: 'true',
       RYSH_WEB_PORT: String(this.port),

@@ -1,4 +1,5 @@
 import { apiFetch } from './auth'
+import { remoteResponse, remoteRouteId } from './lanRest'
 import type { UsageBudget, UsageBy, UsageHistoryReply, UsageRow, UsageWindow } from '../types/usageHistory'
 import { decodeUsageHistory } from './usageHistoryDecode'
 
@@ -102,12 +103,16 @@ export function decodeUsageBudgets(v: unknown): UsageBudget[] | undefined {
  * and phone; each workspace is its last path element there).
  */
 export async function loadUsageHistory(span: UsageWindow): Promise<UsageHistoryReply> {
+  // DESKTOP-REMOTE c2: a remote session's history comes from its daemon through main, never this Mac's CLI.
+  const remote = remoteRouteId() !== null
   const bridge = typeof window !== 'undefined' ? window.electronAPI?.usageHistory : undefined
-  if (bridge) return bridge.load(span)
+  if (bridge && !remote) return bridge.load(span)
   const fail = (error: string): UsageHistoryReply => ({ version: 1, ok: false, error })
   let resp: Response
   try {
-    resp = await apiFetch(`api/control/usage-history?${span === '24h' ? 'hours=24' : `days=${span}`}`)
+    resp = remote
+      ? await remoteResponse('usage', { span })
+      : await apiFetch(`api/control/usage-history?${span === '24h' ? 'hours=24' : `days=${span}`}`)
   } catch {
     return fail('The rysh session did not answer.')
   }

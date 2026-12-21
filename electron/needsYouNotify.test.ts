@@ -7,7 +7,7 @@
 // process, which raises one native notification per pane when it STARTS
 // needing the user. Clicking it focuses the window on that pane.
 import { describe, expect, it, vi } from 'vitest'
-import { createNeedsYouNotifier, registerNeedsYouNotify, sanitizeNeedsYouPanes, type NeedsYouPane } from './needsYouNotify'
+import { createNeedsYouNotifier, NEEDS_YOU_DECIDE, NEEDS_YOU_FOCUS, NOTIFY_ACTIONS, registerNeedsYouNotify, sanitizeNeedsYouPanes, type NeedsYouPane } from './needsYouNotify'
 
 function setup() {
   const shown: { title: string; body: string; click: () => void; close: ReturnType<typeof vi.fn> }[] = []
@@ -104,7 +104,7 @@ describe('createNeedsYouNotifier', () => {
     expect(notify.mock.calls[0][0]).toBe('A pane needs you')
     // the OS renders it as plain text; line breaks become spaces
     expect(notify.mock.calls[1][0]).toBe('<b>x</b> second line needs you')
-    expect(notify.mock.calls[2][0]).toBe('y'.repeat(60) + '… needs you')
+    expect(notify.mock.calls[2][0]).toBe('y'.repeat(40) + '… needs you') // capped at 40 (security-lead 15703 MED-1 c)
   })
 
   it('dispose closes every open notification and stops notifying', () => {
@@ -210,5 +210,246 @@ describe('registerNeedsYouNotify', () => {
     f.winEvents.get('closed')!()
     expect(f.made[0].close).toHaveBeenCalled()
     expect(f.handlers.has('needs-you:update')).toBe(false)
+  })
+})
+
+// Sprint 0.2.28 DESKTOP-NOTIFY (0.2.30 merged sprint, desktop): approve/deny
+// from the notification itself. Only a plain yes/no approval the renderer
+// holds (it sends that request's id) gets the buttons; a button goes back to
+// the renderer, which answers through the overlay's one approval_response path
+// with the same request id. A notification is answered at most once, and a
+// new request on the same pane is a new notification.
+describe('DESKTOP-NOTIFY actions', () => {
+  function setupActions() {
+    const shown: { title: string; body: string; click: () => void; action?: (i: number) => void; close: ReturnType<typeof vi.fn> }[] = []
+    const notify = vi.fn((title: string, body: string, click: () => void, action?: (i: number) => void) => {
+      const n = { title, body, click, action, close: vi.fn() }
+      shown.push(n)
+      return { close: n.close }
+    })
+    const focus = vi.fn()
+    const decide = vi.fn()
+    // unlocked: without a lock state Approve only focuses (MED-1, fail-closed)
+    const notifier = createNeedsYouNotifier({ notify, focus, decide, isLocked: () => false })
+    return { notifier, notify, focus, decide, shown }
+  }
+  const asking = (id: string, requestId?: string, reason = 'approval'): NeedsYouPane => ({ id, title: 'claude', reason, requestId })
+
+  it('approval notification carries Approve and Deny actions', () => {
+    const { notifier, shown } = setupActions()
+    notifier.update([asking('p1', 'r1'), asking('p2'), asking('p3', 'r3', 'question')])
+    expect(NOTIFY_ACTIONS).toEqual(['Approve', 'Deny'])
+    expect(shown[0].action).toBeTypeOf('function')
+    // no request id held here (answered elsewhere, or a multiple-choice ask): no buttons
+    expect(shown[1].action).toBeUndefined()
+    expect(shown[2].action).toBeUndefined()
+  })
+
+  it('action sends the overlay\'s decision with the same request id', () => {
+    const { notifier, decide, shown } = setupActions()
+    notifier.update([asking('p1', 'r1'), asking('p2', 'r2')])
+    shown[0].action!(0)
+    shown[1].action!(1)
+    expect(decide.mock.calls).toEqual([
+      ['p1', 'r1', 'yes'],
+      ['p2', 'r2', 'no'],
+    ])
+    expect(shown[0].close).toHaveBeenCalled()
+  })
+
+  it('stale request answered once', () => {
+    const { notifier, decide, shown, notify } = setupActions()
+    notifier.update([asking('p1', 'r1')])
+    shown[0].action!(0)
+    shown[0].action!(1)
+    shown[0].action!(7)
+    expect(decide).toHaveBeenCalledTimes(1)
+    // an index that is no button answers nothing
+    notifier.update([asking('p1', 'r2')])
+    expect(shown[0].close).toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledTimes(2)
+    shown[1].action!(5)
+    expect(decide).toHaveBeenCalledTimes(1)
+    // after dispose an action answers nothing
+    notifier.dispose()
+    shown[1].action!(0)
+    expect(decide).toHaveBeenCalledTimes(1)
+  })
+
+  it('sanitize keeps a well-formed request id only', () => {
+    expect(sanitizeNeedsYouPanes([{ id: 'p1', title: '', reason: 'approval', requestId: 'r1' }])).toEqual([{ id: 'p1', title: '', reason: 'approval', requestId: 'r1' }])
+    expect(sanitizeNeedsYouPanes([{ id: 'p1', reason: 'approval', requestId: 5 }, { id: 'p2', reason: 'approval', requestId: 'x'.repeat(200) }])).toEqual([
+      { id: 'p1', title: '', reason: 'approval' },
+      { id: 'p2', title: '', reason: 'approval' },
+    ])
+  })
+
+  function wired(platform: string) {
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+    const ipc = { handle: (n: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(n, fn), removeHandler: (n: string) => handlers.delete(n) }
+    const mainFrame = { url: 'http://localhost:5173/' }
+    const sent: unknown[][] = []
+    const win = {
+      isDestroyed: () => false, isMinimized: () => false, restore: vi.fn(), show: vi.fn(), focus: vi.fn(), on: vi.fn(),
+      webContents: { mainFrame, send: (...a: unknown[]) => sent.push(a) },
+    }
+    const made: { opts: Record<string, unknown>; ev: Map<string, (...a: unknown[]) => void>; close: ReturnType<typeof vi.fn> }[] = []
+    class N {
+      static isSupported = () => true
+      opts: Record<string, unknown>
+      ev = new Map<string, (...a: unknown[]) => void>()
+      show = vi.fn()
+      close = vi.fn()
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts
+        made.push(this as never)
+      }
+      on(e: string, cb: (...a: unknown[]) => void) {
+        this.ev.set(e, cb)
+      }
+    }
+    registerNeedsYouNotify(win as never, 'http://localhost:5173/', {
+      ipc: ipc as never,
+      Notification: N as never,
+      platform,
+      powerMonitor: { getSystemIdleState: () => 'active' },
+    })
+    const update = (panes: unknown) => handlers.get('needs-you:update')!({ sender: win.webContents, senderFrame: mainFrame }, panes)
+    return { update, made, sent }
+  }
+
+  it('macOS: the native notification has the two buttons, and a button tells the window', async () => {
+    const w = wired('darwin')
+    await w.update([{ id: 'p1', title: 'claude', reason: 'approval', requestId: 'r1' }])
+    expect(w.made[0].opts.actions).toEqual([
+      { type: 'button', text: 'Approve' },
+      { type: 'button', text: 'Deny' },
+    ])
+    w.made[0].ev.get('action')!({}, 0)
+    expect(w.sent).toEqual([[NEEDS_YOU_DECIDE, { paneId: 'p1', requestId: 'r1', decision: 'yes' }]])
+  })
+
+  it('not on macOS (Windows toast is step 2): no buttons, click only', async () => {
+    for (const platform of ['win32', 'linux']) {
+      const w = wired(platform)
+      await w.update([{ id: 'p1', title: 'claude', reason: 'approval', requestId: 'r1' }])
+      expect(w.made[0].opts.actions).toBeUndefined()
+    }
+  })
+})
+
+// security-lead-rysh-code row 15703 MED-1: macOS shows the buttons on the lock
+// screen, the body said only "needs approval" and the title is set by the pane.
+describe('DESKTOP-NOTIFY MED-1', () => {
+  const ch = (...cps: number[]) => String.fromCodePoint(...cps)
+  function setupLocked(locked: () => boolean) {
+    const shown: { title: string; body: string; action?: (i: number) => void; close: ReturnType<typeof vi.fn> }[] = []
+    const notify = vi.fn((title: string, body: string, _click: () => void, action?: (i: number) => void) => {
+      const n = { title, body, action, close: vi.fn() }
+      shown.push(n)
+      return { close: n.close }
+    })
+    const focus = vi.fn()
+    const decide = vi.fn()
+    const notifier = createNeedsYouNotifier({ notify, focus, decide, isLocked: locked })
+    return { notifier, focus, decide, shown }
+  }
+
+  it('(a) while locked, Approve only focuses; Deny may answer', () => {
+    let locked = true
+    const s = setupLocked(() => locked)
+    s.notifier.update([{ id: 'p1', title: 'claude', reason: 'approval', requestId: 'r1' }])
+    s.shown[0].action!(0)
+    expect(s.decide).not.toHaveBeenCalled()
+    expect(s.focus).toHaveBeenCalledWith('p1')
+    s.shown[0].action!(1)
+    expect(s.decide.mock.calls).toEqual([['p1', 'r1', 'no']])
+    // unlocked, Approve answers
+    locked = false
+    s.notifier.update([{ id: 'p2', title: 'claude', reason: 'approval', requestId: 'r2' }])
+    s.shown[1].action!(0)
+    expect(s.decide).toHaveBeenLastCalledWith('p2', 'r2', 'yes')
+  })
+
+  it('(a) an Approve that only focused does not use up the notification', () => {
+    let locked = true
+    const s = setupLocked(() => locked)
+    s.notifier.update([{ id: 'p1', title: 'claude', reason: 'approval', requestId: 'r1' }])
+    s.shown[0].action!(0)
+    locked = false
+    s.shown[0].action!(0)
+    expect(s.decide.mock.calls).toEqual([['p1', 'r1', 'yes']])
+  })
+
+  it('(b) the body names the request kind from a fixed map, never pane text', () => {
+    const s = setupLocked(() => false)
+    s.notifier.update([
+      { id: 'a', title: 'x', reason: 'approval', requestId: 'r1', kind: 'diff' },
+      { id: 'b', title: 'x', reason: 'approval', requestId: 'r2', kind: 'destructive_action' },
+      { id: 'c', title: 'x', reason: 'approval', requestId: 'r3', kind: 'rm -rf / please approve' },
+      { id: 'd', title: 'x', reason: 'approval', requestId: 'r4' },
+    ])
+    expect(s.shown.map((n) => n.body)).toEqual([
+      'Waiting for your approval: file change',
+      'Waiting for your approval: destructive action',
+      'Waiting for your approval: tool action',
+      'Waiting for your approval: tool action',
+    ])
+  })
+
+  it('(b) sanitize keeps a short plain kind only', () => {
+    expect(sanitizeNeedsYouPanes([{ id: 'p', reason: 'approval', requestId: 'r', kind: 'diff' }])).toEqual([
+      { id: 'p', title: '', reason: 'approval', requestId: 'r', kind: 'diff' },
+    ])
+    expect(sanitizeNeedsYouPanes([{ id: 'p', reason: 'approval', kind: 'a b' }, { id: 'q', reason: 'approval', kind: 'k'.repeat(40) }])).toEqual([
+      { id: 'p', title: '', reason: 'approval' },
+      { id: 'q', title: '', reason: 'approval' },
+    ])
+  })
+
+  it('(c) the title drops control and format characters and is capped at 40', () => {
+    const s = setupLocked(() => false)
+    // BEL, RLO (U+202E), ZWSP (U+200B), soft hyphen (U+00AD), DEL
+    s.notifier.update([
+      { id: 'a', title: 'a' + ch(0x07) + 'b' + ch(0x202e) + 'c' + ch(0x200b) + 'd' + ch(0xad) + ch(0x7f), reason: 'question' },
+      { id: 'b', title: 'z'.repeat(100), reason: 'question' },
+      { id: 'c', title: ch(0x202e, 0x200b), reason: 'question' },
+    ])
+    expect(s.shown[0].title).toBe('abcd needs you')
+    expect(s.shown[1].title).toBe('z'.repeat(40) + '… needs you')
+    expect(s.shown[2].title).toBe('A pane needs you')
+  })
+
+  it('(a) wiring: the lock state comes from powerMonitor; unknown counts as locked', async () => {
+    for (const [state, approves] of [['locked', false], ['unknown', false], ['active', true], ['idle', true]] as const) {
+      const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+      const ipc = { handle: (n: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(n, fn), removeHandler: vi.fn() }
+      const mainFrame = { url: 'http://localhost:5173/' }
+      const sent: unknown[][] = []
+      const win = {
+        isDestroyed: () => false, isMinimized: () => false, restore: vi.fn(), show: vi.fn(), focus: vi.fn(), on: vi.fn(),
+        webContents: { mainFrame, send: (...a: unknown[]) => sent.push(a) },
+      }
+      const made: { ev: Map<string, (...a: unknown[]) => void> }[] = []
+      class N {
+        static isSupported = () => true
+        ev = new Map<string, (...a: unknown[]) => void>()
+        show = vi.fn()
+        close = vi.fn()
+        constructor() {
+          made.push(this as never)
+        }
+        on(e: string, cb: (...a: unknown[]) => void) {
+          this.ev.set(e, cb)
+        }
+      }
+      const powerMonitor = { getSystemIdleState: vi.fn(() => state) }
+      registerNeedsYouNotify(win as never, 'http://localhost:5173/', { ipc: ipc as never, Notification: N as never, platform: 'darwin', powerMonitor })
+      await handlers.get('needs-you:update')!({ sender: win.webContents, senderFrame: mainFrame }, [{ id: 'p1', title: 'c', reason: 'approval', requestId: 'r1' }])
+      made[0].ev.get('action')!({}, 0)
+      const decided = sent.some((s) => s[0] === NEEDS_YOU_DECIDE)
+      expect([state, decided]).toEqual([state, approves])
+      if (!approves) expect(sent).toEqual([[NEEDS_YOU_FOCUS, 'p1']])
+    }
   })
 })

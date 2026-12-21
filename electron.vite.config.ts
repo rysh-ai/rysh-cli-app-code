@@ -5,8 +5,9 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   main: {
     plugins: [
+      // electron-builder packs no node_modules: every runtime dependency is bundled (bundledDeps.test.ts)
       externalizeDepsPlugin({
-        exclude: ['electron-updater'],
+        exclude: ['electron-updater', 'ws'],
       }),
     ],
     build: {

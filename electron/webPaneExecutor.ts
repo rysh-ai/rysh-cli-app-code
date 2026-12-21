@@ -14,6 +14,7 @@
 
 import { clipboard } from 'electron'
 import type { WebPaneManager } from './webPaneManager'
+import { REMOTE_REFUSED, localAddresses, remoteVerbCheck } from './webPaneRemote'
 
 export interface BrowserActionResult {
   success: boolean
@@ -137,6 +138,18 @@ export async function executeBrowserAction(
   // renderer held focus when the action started, hand it straight back when the
   // action ends. If it did not (the user is working inside the page itself),
   // leave focus where the user put it.
+  // DESKTOP-REMOTE c3 RP-6: a pane a remote daemon drives runs only the listed verbs, each with its rule
+  // (webPaneRemote.ts). The clipboard formats are read only for a paste that brings its own text (R-2).
+  const remote = manager.remoteOf(paneId)
+  if (remote) {
+    const p = params && typeof params === 'object' ? params : {}
+    let verdict = remoteVerbCheck(action, p, { local: localAddresses(), clipboardFormats: [] })
+    if (verdict.ok && action === 'paste') {
+      verdict = remoteVerbCheck(action, p, { local: localAddresses(), clipboardFormats: clipboard.availableFormats() })
+    }
+    if (!verdict.ok) return { success: false, error: `${String(action)} is ${REMOTE_REFUSED} (${verdict.why})` }
+  }
+
   const host = manager.getHostWebContents()
   const restoreHost = !!host && !host.isDestroyed() && host.isFocused()
 
@@ -491,6 +504,19 @@ async function pasteTrusted(
 ): Promise<BrowserActionResult> {
   const wc = manager.getWebContents(paneId)
   if (!wc) return { success: false, error: 'no such web pane' }
+  // DESKTOP-REMOTE c3 R-2: on a remote pane the paste borrows this Mac's clipboard (text formats only, checked
+  // before) and gives it back after the paste.
+  const saved = manager.remoteOf(paneId)
+    ? { text: clipboard.readText(), html: clipboard.readHTML(), rtf: clipboard.readRTF() }
+    : null
+  try {
+    return await pasteNow(wc, params)
+  } finally {
+    if (saved) clipboard.write(saved)
+  }
+}
+
+async function pasteNow(wc: Electron.WebContents, params: { html?: string; text?: string }): Promise<BrowserActionResult> {
   wc.focus()
   if (params.html) {
     clipboard.write({
