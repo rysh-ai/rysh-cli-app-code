@@ -10,6 +10,13 @@ export default defineConfig({
         exclude: ['electron-updater', 'ws'],
       }),
     ],
+    // ws is bundled, and vite's production build turns its optional native helpers (bufferutil, utf-8-validate)
+    // into empty objects, so ws would call bufferUtil.mask (undefined) on every frame of 48+ bytes. Tell the bundled
+    // ws not to load them; it uses its own JS code instead (LAN-WS-MASK, founder demo bug 12-21, wsBundle.test.ts).
+    define: {
+      'process.env.WS_NO_BUFFER_UTIL': JSON.stringify('1'),
+      'process.env.WS_NO_UTF_8_VALIDATE': JSON.stringify('1'),
+    },
     build: {
       outDir: 'dist/electron',
       lib: {

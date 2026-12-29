@@ -582,13 +582,14 @@ function defaultConnect(o: ConnectOptions): TlsSocketLike {
 }
 
 /** One JSON POST over the pin-checked socket: no redirect is followed, the answer is read up to 64 KiB. */
-function defaultPost(socket: TlsSocketLike, req: PostRequest): Promise<{ status: number; body: unknown }> {
+export function defaultPost(socket: TlsSocketLike, req: PostRequest): Promise<{ status: number; body: unknown }> {
   const payload = JSON.stringify(req.body)
   return new Promise((resolve, reject) => {
     const r = httpRequest(
       {
+        // No agent key: with agent:false node makes its own Agent, which ignores createConnection and dials a new
+        // plain connection to the TLS port (LAN-PAIR-POST, founder demo bug 12-21). The pinned socket carries it.
         createConnection: () => socket as never,
-        agent: false,
         method: 'POST',
         host: req.host,
         port: req.port,

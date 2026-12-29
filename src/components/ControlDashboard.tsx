@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useStore } from '../store';
 import { sendCommand, sendControlStatus } from '../utils/commands';
 import { ChannelsView } from './ChannelsView';
@@ -66,15 +66,32 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
     return () => clearInterval(timer);
   }, [showDashboard, connected]);
 
+  // CTL-CLOSE: Escape closes the panel, unless it was typed in a pane outside it (a terminal keeps its Escape).
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showDashboard) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const at = document.activeElement;
+      if (at && at !== document.body && !panelRef.current?.contains(at)) return;
+      toggleDashboard();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showDashboard, toggleDashboard]);
+
   if (!showDashboard) return null;
 
   return (
     <div
-      className="fixed top-0 right-0 h-full z-[210] flex flex-col"
-      style={{ width: 560, maxWidth: '100vw', backgroundColor: '#252525', borderLeft: '2px solid #00d7d7' }}
+      ref={panelRef}
+      // CTL-LAYOUT (founder bug 12-21): grows with a wide window (560-960 px), never past the screen edge.
+      // CTL-CLOSE: titlebar-no-drag, or on macOS the window drag strip above takes the clicks on the header (the X).
+      className="titlebar-no-drag fixed top-0 right-0 h-full z-[210] flex flex-col w-[clamp(560px,45vw,960px)] max-w-[100vw]"
+      style={{ backgroundColor: '#252525', borderLeft: '2px solid #00d7d7' }}
     >
       {/* Header */}
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-[#333]">
+      <div className="flex items-center gap-2 px-4 py-3 border-b border-[#333] shrink-0">
         <h2 className="text-[#ffffaf] font-bold text-[15px]">rysh control</h2>
         <span
           className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
@@ -91,19 +108,20 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
         <span className="flex-1" />
         <button
           onClick={toggleDashboard}
+          aria-label="Close control panel"
           className="text-[#888] hover:text-[#fff] text-[18px] leading-none px-1 transition-colors"
         >
           &times;
         </button>
       </div>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-1 px-3 py-2 border-b border-[#333]">
+      {/* Tabs: wrap onto more rows, so every tab stays reachable at any panel width (CTL-LAYOUT). */}
+      <div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-[#333] shrink-0">
         {TABS.filter((tab) => (tab.id !== 'tasks' || tasksReady) && (tab.id !== 'lan' || !!window.electronAPI?.lan)).map((tab) => (
           <button
             key={tab.id}
             onClick={() => setDashboardTab(tab.id)}
-            className={`px-3 py-1 rounded text-[12px] transition-colors ${
+            className={`px-3 py-1 rounded text-[12px] whitespace-nowrap transition-colors ${
               dashboardTab === tab.id
                 ? 'bg-[#5f5f87] text-[#ffffaf] font-bold'
                 : 'text-[#8a8a8a] hover:text-[#bbb] hover:bg-[#2a2a2a]'
@@ -115,7 +133,7 @@ export const ControlDashboard = React.memo(function ControlDashboard() {
       </div>
 
       {/* Active view */}
-      <div className="flex-1 overflow-y-auto px-3 py-3">
+      <div className="flex-1 min-h-0 overflow-auto px-3 py-3">
         {dashboardTab === 'channels' && <ChannelsView />}
         {dashboardTab === 'pairings' && <PairingsView />}
         {dashboardTab === 'humanoids' && <HumanoidsView />}

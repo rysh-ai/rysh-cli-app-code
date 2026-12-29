@@ -25,6 +25,7 @@ import { ReplyBox } from './ReplyBox';
 import { PaneMeterChips } from './PaneMeterChips';
 import { AgentControls } from './AgentControls';
 import { ShareHeader } from './ShareHeader';
+import { paneTogether } from '../utils/paneTogether';
 import { DiffPanel } from './DiffPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { RevertPanel } from './RevertPanel';
@@ -949,7 +950,7 @@ export const PaneBox = React.memo(function PaneBox({
               SHARED
             </span>
           )}
-          {(pane.sharing || pane.controlling_share_id || pane.remote_interactive) && <ShareHeader paneId={pane.id} controllingShareId={pane.controlling_share_id} />}
+          {(pane.sharing || pane.controlling_share_id || pane.remote_interactive) && <ShareHeader paneId={pane.id} controllingShareId={pane.controlling_share_id} togetherUntil={paneTogether(pane)} />}
           {pane.listening_to_id && (
             <span className="bg-[#005f5f] text-[#87ffff] px-1 rounded text-[10px] whitespace-nowrap">
               LISTENING

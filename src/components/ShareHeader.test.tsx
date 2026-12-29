@@ -187,3 +187,46 @@ describe("part C as built (channels 08ded02f): pane_ids, and me_user_id empty un
     await waitFor(() => expect(api.shareControl).toHaveBeenCalledWith('mirror:s1:p9', SHARER));
   });
 });
+
+describe('approve together (SHARED-PANES A3, TG-11)', () => {
+  it('shows waiting for the second approver', () => {
+    render(<ShareHeader paneId="p1" togetherUntil={Date.now() + 60_000} />);
+    push(presence({ guests: 1 }));
+    const line = screen.getByTestId('together-waiting');
+    // the sharer asked and the controller is excluded at create (TG-7): the viewers who may answer, guests never named
+    expect(line.textContent).toBe('waiting for a second approver: Ana, Bo');
+  });
+
+  it('names neither the sharer nor the controller', () => {
+    render(<ShareHeader paneId="p1" togetherUntil={Date.now() + 60_000} />);
+    push(presence({ controller_user_id: ANA, viewers: [viewer(SHARER, 'Me'), viewer(ANA, 'Ana', { controlling: true }), viewer(BO, 'Bo')] }));
+    expect(screen.getByTestId('together-waiting').textContent).toBe('waiting for a second approver: Bo');
+  });
+
+  it('says so when no one watching may answer', () => {
+    render(<ShareHeader paneId="p1" togetherUntil={Date.now() + 60_000} />);
+    push(presence({ viewers: [], guests: 2 }));
+    expect(screen.getByTestId('together-waiting').textContent).toBe('waiting for a second approver: no one watching can answer');
+  });
+
+  it('shows nothing when nothing is held, or once the gate has timed out', () => {
+    const { rerender } = render(<ShareHeader paneId="p1" />);
+    push(presence());
+    expect(screen.queryByTestId('together-waiting')).toBeNull();
+    rerender(<ShareHeader paneId="p1" togetherUntil={Date.now() - 1} />);
+    expect(screen.queryByTestId('together-waiting')).toBeNull();
+  });
+
+  it('goes away by itself at its until', () => {
+    vi.useFakeTimers();
+    try {
+      render(<ShareHeader paneId="p1" togetherUntil={Date.now() + 1_000} />);
+      push(presence());
+      expect(screen.getByTestId('together-waiting')).toBeTruthy();
+      act(() => void vi.advanceTimersByTime(1_001));
+      expect(screen.queryByTestId('together-waiting')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

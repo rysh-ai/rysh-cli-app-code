@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DiffApiError, shareControl, shareFollow } from '../utils/diffApi';
 import { useSharePresence, type SharePresence } from '../utils/sharePresence';
 
@@ -31,12 +31,32 @@ function nameOf(p: SharePresence, userId: string): string {
  * controllingShareId is the pane's own controlling_share_id: set when this session holds control of a mirrored share.
  * While the daemon sends me_user_id empty, the role comes from the pane: a mirror pane (mirror:<share>:<src>) is a
  * viewer's, any other pane is the sharer's own.
+ * togetherUntil (SHARED-PANES A3, TG-11): set while a together approval is held after the local yes, until its gate
+ * times out (unix millis; utils/paneTogether).
  */
-export function ShareHeader({ paneId, controllingShareId }: { paneId: string; controllingShareId?: string }) {
+export function ShareHeader({
+  paneId,
+  controllingShareId,
+  togetherUntil,
+}: {
+  paneId: string;
+  controllingShareId?: string;
+  togetherUntil?: number | null;
+}) {
   const p = useSharePresence(paneId);
   const [confirm, setConfirm] = useState<{ text: string; to: string } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  // the held line goes away by itself at the gate's timeout
+  useEffect(() => {
+    setNow(Date.now());
+    if (!togetherUntil) return;
+    const left = togetherUntil - Date.now();
+    if (left <= 0) return;
+    const t = setTimeout(() => setNow(Date.now()), left);
+    return () => clearTimeout(t);
+  }, [togetherUntil]);
   if (!p) return null;
 
   const me = p.me_user_id;
@@ -47,6 +67,9 @@ export function ShareHeader({ paneId, controllingShareId }: { paneId: string; co
   const others = p.viewers.filter((v) => v.user_id !== (me || sharer));
   const guests = p.guests > 0 ? ` + ${p.guests} guest${p.guests === 1 ? '' : 's'}` : '';
   const mine = p.viewers.find((v) => v.user_id === me);
+  // TG-11: who may give the second answer: not the sharer (the asker) and not the controller (TG-7); the server decides.
+  const together = !!togetherUntil && togetherUntil > now;
+  const answerers = p.viewers.filter((v) => v.user_id !== sharer && v.user_id !== controller).map((v) => v.name);
 
   const ask = (text: string, to: string) => {
     setError('');
@@ -67,6 +90,12 @@ export function ShareHeader({ paneId, controllingShareId }: { paneId: string; co
   return (
     <div data-testid="share-header" className="flex flex-wrap items-center gap-2 px-1 text-[10px] text-[#bcbcbc]">
       {isSharer && <span>{`watching: ${others.map((v) => v.name).join(', ') || 'no one'}${guests}`}</span>}
+
+      {together && (
+        <span data-testid="together-waiting" className="text-[#ffd7af]">
+          {`waiting for a second approver: ${answerers.join(', ') || 'no one watching can answer'}`}
+        </span>
+      )}
 
       {!controller ? (
         <span className="text-[#808080]">view only</span>

@@ -27,7 +27,8 @@ export function PortsFromUrl() {
       role="dialog"
       aria-label="Ports"
       aria-modal
-      className="fixed inset-0 z-[210] flex flex-col bg-[#1a1a1a] p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)] overflow-auto"
+      // CTL-CLOSE: out of the window drag region, or on macOS its Close takes no click.
+      className="titlebar-no-drag fixed inset-0 z-[210] flex flex-col bg-[#1a1a1a] p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)] overflow-auto"
     >
       <div className="flex items-center mb-2">
         <span className="text-[13px] text-[#d4d4d4] font-bold">Ports</span>

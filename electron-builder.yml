@@ -61,6 +61,7 @@ mac:
     NSCameraUsageDescription: Rysh uses the camera only in meetings you join in a pane (Google Meet, Zoom, Teams or a rysh room).
     NSDownloadsFolderUsageDescription: On first launch Rysh looks for a company connect file (.ryshconnect) you downloaded from your company page in the last 30 minutes.
     NSDesktopFolderUsageDescription: On first launch Rysh looks for a company connect file (.ryshconnect) you saved from your company page in the last 30 minutes.
+    NSLocalNetworkUsageDescription: Rysh connects to a rysh session on another computer in your local network when you pair with it (LAN tab).
   extraResources:
     # ${arch} is the arch of the artifact being built, so an arm64 dmg carries
     # only rysh-darwin-arm64. Matches resolveBinaryPath() in electron/sidecar.ts.

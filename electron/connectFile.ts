@@ -14,8 +14,8 @@ import { privateMode } from './privatePath'
  *    "company":{"name":"…","slug":"…"},"expires_at":"<RFC3339 UTC>"}
  *
  * It holds a one-time code (a credential), never a key: a file with any other
- * field, a field named like a key, or any rysh_ string besides the code is
- * refused. On first launch the primary instance picks up the newest fresh file
+ * field, a field named like a key, or any key-shaped string (rysh_, aip_ or
+ * cpx_, trimmed, any case) besides the code is refused. On first launch the primary instance picks up the newest fresh file
  * from Downloads/Desktop, asks one question naming the company and the server,
  * claims it through the same path as a link, and deletes the file only after a
  * good claim. Nothing here prints or returns the code.
@@ -38,14 +38,22 @@ export type ConnectFileParse =
 const CODE_RE = /^rysh_ct_[0-9a-f]{48}$/
 const FIELDS = ['rysh_connect', 'server', 'code', 'company', 'expires_at']
 const KEY_NAMES = ['api_key', 'key', 'secret', 'token']
+/** Workspace key prefixes: rysh_, and the product ones (aipod.run aip_, corpex.cloud cpx_; server-core 0.2.36). */
+const KEY_PREFIXES = ['rysh_', 'aip_', 'cpx_']
+
+/** The server's and ry connect --file's rule: trimmed, any case, starting with a key prefix. */
+function keyPrefixed(v: string): boolean {
+  const t = v.trim().toLowerCase()
+  return KEY_PREFIXES.some((p) => t.startsWith(p))
+}
 
 function refuse(reason: string): ConnectFileParse {
   return { ok: false, reason }
 }
 
-/** A field named like a key, or a rysh_ string (workspace keys are rysh_ + random), anywhere but the code. */
+/** A field named like a key, or a key-prefixed string (workspace keys are prefix + random), anywhere but the code. */
 function keyShaped(v: unknown, top = true): boolean {
-  if (typeof v === 'string') return v.startsWith('rysh_')
+  if (typeof v === 'string') return keyPrefixed(v)
   if (Array.isArray(v)) return v.some((x) => keyShaped(x, false))
   if (v && typeof v === 'object') {
     return Object.entries(v as Record<string, unknown>).some(

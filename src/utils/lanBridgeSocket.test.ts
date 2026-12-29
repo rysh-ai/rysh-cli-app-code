@@ -69,6 +69,31 @@ describe('lanBridgeSocket', () => {
     expect(got).toEqual(['early', 'a']);
   });
 
+  // LOW 16986 (c5): early frames are held per channel, so a busy sibling channel cannot crowd out this socket's first
+  // frames before the dial reply names its channel.
+  it('a busy sibling channel before the dial reply does not crowd out its own early frames', async () => {
+    const s = lanBridgeSocket(fakeLan(), 'r1');
+    const got: string[] = [];
+    s.onmessage = (e) => got.push(e.data);
+    for (let i = 0; i < 300; i++) frame(3, `sib${i}`);
+    frame(7, 'a');
+    frame(7, 'b');
+    dialResolve({ ok: true, channel: 7 });
+    await tick();
+    expect(got).toEqual(['a', 'b']);
+  });
+
+  it('many sibling channels before the dial reply do not crowd out its own early frames', async () => {
+    const s = lanBridgeSocket(fakeLan(), 'r1');
+    const got: string[] = [];
+    s.onmessage = (e) => got.push(e.data);
+    for (let c = 100; c < 140; c++) for (let i = 0; i < 10; i++) frame(c, `c${c}-${i}`);
+    frame(7, 'a');
+    dialResolve({ ok: true, channel: 7 });
+    await tick();
+    expect(got).toEqual(['a']);
+  });
+
   it('a failed dial errors and closes, and never opens', async () => {
     const s = lanBridgeSocket(fakeLan(), 'r1');
     const ev: string[] = [];

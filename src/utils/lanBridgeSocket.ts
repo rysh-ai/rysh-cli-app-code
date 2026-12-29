@@ -4,16 +4,19 @@ import type { LanAPI } from '../../electron/lanApi';
  * Design 147 slice c1 DESKTOP-REMOTE: a WebSocket-shaped socket over the main-process lan door, so useWebSocket can
  * drive a rysh daemon on another machine exactly as it drives the local sidecar. The renderer names a route id only
  * (L-4): main dials the pinned TLS socket, holds the token, and hands back a numbered channel. This socket hears its
- * own channel and nothing else. Frames that arrive before the dial reply names the channel are held until it does;
- * the rest are dropped then. Closing before the reply closes the channel the reply brings.
+ * own channel and nothing else. Frames that arrive before the dial reply names the channel are held per channel until
+ * it does; the rest are dropped then. Closing before the reply closes the channel the reply brings.
  */
 
 const CONNECTING = 0;
 const OPEN = 1;
 const CLOSING = 2;
 const CLOSED = 3;
-// Held frames before the dial reply: the daemon's first snapshot and seed batches come in this window.
+// Held frames before the dial reply: the daemon's first snapshot and seed batches come in this window. Held per channel
+// (LOW 16986), so a busy sibling channel cannot crowd out ours; at most MAX_EARLY_CHANNELS channels are held, and a
+// new one evicts the oldest (ours is the newest channel main opens).
 const MAX_EARLY = 256;
+const MAX_EARLY_CHANNELS = 16;
 
 type Handler<E> = ((ev: E) => void) | null;
 
@@ -31,7 +34,7 @@ class LanBridgeSocket {
   onerror: Handler<Event> = null;
 
   private channel: number | null = null;
-  private early: { ch: number; data: string }[] = [];
+  private early = new Map<number, string[]>();
   private offFrame: () => void;
   private offClosed: () => void;
 
@@ -39,7 +42,13 @@ class LanBridgeSocket {
     this.offFrame = lan.onFrame((ch, data) => {
       if (this.readyState === CLOSED) return;
       if (this.channel === null) {
-        if (this.early.length < MAX_EARLY) this.early.push({ ch, data });
+        let held = this.early.get(ch);
+        if (!held) {
+          if (this.early.size >= MAX_EARLY_CHANNELS) this.early.delete(this.early.keys().next().value as number);
+          held = [];
+          this.early.set(ch, held);
+        }
+        if (held.length < MAX_EARLY) held.push(data);
         return;
       }
       if (ch === this.channel && this.readyState === OPEN) this.onmessage?.({ data });
@@ -62,12 +71,12 @@ class LanBridgeSocket {
         }
         this.channel = ch;
         this.readyState = OPEN;
-        const held = this.early;
-        this.early = [];
+        const held = this.early.get(ch) ?? [];
+        this.early = new Map();
         this.onopen?.(new Event('open'));
-        for (const f of held) {
+        for (const data of held) {
           if (this.readyState !== OPEN) break;
-          if (f.ch === ch) this.onmessage?.({ data: f.data });
+          this.onmessage?.({ data });
         }
       },
       () => {
@@ -98,7 +107,7 @@ class LanBridgeSocket {
   private finish(code: number): void {
     if (this.readyState === CLOSED) return;
     this.readyState = CLOSED;
-    this.early = [];
+    this.early = new Map();
     this.offFrame();
     this.offClosed();
     this.onclose?.({ code, reason: '', wasClean: code === 1000 });

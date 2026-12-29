@@ -177,7 +177,8 @@ export function FileBrowser({ paneId, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex flex-col bg-[#1e1e1e] text-[#d4d4d4]"
+      // CTL-CLOSE: out of the window drag region, or on macOS its header buttons take no click.
+      className="titlebar-no-drag fixed inset-0 z-[200] flex flex-col bg-[#1e1e1e] text-[#d4d4d4]"
       data-testid="file-browser"
     >
       {/* Header */}

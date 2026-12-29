@@ -100,6 +100,24 @@ describe('parseConnectFile (the agreed format)', () => {
     expect(parseConnectFile(body({ company: { name: 'rysh_Q2xk9PzA7hLmN3', slug: 'acme' } }), NOW).ok).toBe(false)
     expect(parseConnectFile(body({ company: { name: 'Acme', slug: 'rysh_abc' } }), NOW).ok).toBe(false)
   })
+  // Product key prefixes (server-core, 0.2.36): aipod.run keys start aip_, corpex.cloud keys cpx_. Like the
+  // server (ai_native_company_connect_file.go) and ry connect --file: trimmed, any case.
+  it.each(['aip_Q2xk9PzA7hLmN3', 'cpx_Q2xk9PzA7hLmN3', ' rysh_abc', 'RYSH_abc', 'AIP_abc', '\tCpx_abc ', '  aip_x'])(
+    'refuses a key-shaped value %j anywhere but the code',
+    (v) => {
+      expect(parseConnectFile(body({ company: { name: v, slug: 'acme' } }), NOW).ok).toBe(false)
+      expect(parseConnectFile(body({ company: { name: 'Acme', slug: v } }), NOW).ok).toBe(false)
+    }
+  )
+  it('names that only contain a prefix, or a near prefix, are not keys', () => {
+    for (const v of ['Paip_x', 'aip', 'cpx', 'cpx-labs', 'aipx_co', 'my rysh_ co']) {
+      expect(parseConnectFile(body({ company: { name: v, slug: 'acme' } }), NOW).ok).toBe(true)
+    }
+  })
+  it('the code itself stays rysh_ct_ (any other code prefix is no valid code)', () => {
+    expect(parseConnectFile(body({}), NOW).ok).toBe(true)
+    expect(parseConnectFile(body({ code: 'aip_ct_' + 'a'.repeat(48) }), NOW).ok).toBe(false)
+  })
   it('the refusal never repeats the code', () => {
     const r = parseConnectFile(body({ server: 'http://evil.example' }), NOW)
     expect(r.ok).toBe(false)
